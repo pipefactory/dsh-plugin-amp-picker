@@ -13,6 +13,7 @@ window.__ModuleLoader__.load({
     const MAX_HEIGHT = 400
     const TOP_MARGIN = 84
     const MAX_LOCAL_CACHE = 64
+    const NAME_PREVIEW_LIMIT = 48
     const MODES = Object.freeze(['all', 'directories', 'files'])
 
     const zh = {
@@ -22,7 +23,9 @@ window.__ModuleLoader__.load({
       'aria.crumbs': '当前文件夹路径',
       'aria.drill': '进入文件夹',
       'aria.loading': '正在读取文件夹',
+      'aria.matched': '名称包含关键词',
       'announce.item': '{name}，第 {index} 项，共 {total} 项',
+      'announce.itemMatched': '{name}，名称包含关键词，第 {index} 项，共 {total} 项',
       'announce.ranking': '正在调整顺序…',
       'announce.mode': '显示模式：{mode}',
       'crumb.workspace': '工作区',
@@ -39,8 +42,11 @@ window.__ModuleLoader__.load({
       'empty.noFiles': '此文件夹中没有文件',
       'symlink': '符号链接',
       'footer.total': '共 {total} 项 · 仅显示前 {limit} 项 · 输入关键词时命中项优先',
-      'footer.ranked': '命中 {match} 项（共 {total} 项）· 命中优先，仅显示前 {limit} 项',
-      'footer.noMatch': '未命中关键词（共 {total} 项）· 保持原顺序，仅显示前 {limit} 项',
+      'footer.reordering': '正在调整顺序…',
+      'footer.match': '命中 {match} 项 · 共 {total} 项 · 名称包含「{query}」',
+      'footer.matchCapped': '命中 {match} 项 · 共 {total} 项 · 命中优先，仅显示前 {limit} 项 · 名称包含「{query}」',
+      'footer.noMatch': '命中 0 项 · 共 {total} 项 · 保持普通顺序 · 名称都不包含「{query}」',
+      'footer.noMatchCapped': '命中 0 项 · 共 {total} 项 · 保持普通顺序，仅显示前 {limit} 项 · 名称都不包含「{query}」',
       'error.NOT_FOUND': '此文件夹已不存在',
       'error.NOT_DIRECTORY': '此路径不是文件夹',
       'error.ACCESS_DENIED': '无法读取此文件夹（没有访问权限）',
@@ -57,7 +63,9 @@ window.__ModuleLoader__.load({
       'aria.crumbs': 'Current folder path',
       'aria.drill': 'Open folder',
       'aria.loading': 'Reading folder',
+      'aria.matched': 'name contains the keyword',
       'announce.item': '{name}, item {index} of {total}',
+      'announce.itemMatched': '{name}, name contains the keyword, item {index} of {total}',
       'announce.ranking': 'Reordering…',
       'announce.mode': 'Display mode: {mode}',
       'crumb.workspace': 'Workspace',
@@ -74,8 +82,11 @@ window.__ModuleLoader__.load({
       'empty.noFiles': 'This folder has no files',
       'symlink': 'Symbolic link',
       'footer.total': '{total} items · showing the first {limit}; matching items are prioritized when you type a keyword',
-      'footer.ranked': '{match} matches ({total} total) · matches first, showing the first {limit}',
-      'footer.noMatch': 'No keyword matches ({total} total) · keeping the original order, showing the first {limit}',
+      'footer.reordering': 'Reordering…',
+      'footer.match': '{match} matches · {total} items · name contains “{query}”',
+      'footer.matchCapped': '{match} matches · {total} items · matches first, showing the first {limit} · name contains “{query}”',
+      'footer.noMatch': '0 matches · {total} items · original order · no name contains “{query}”',
+      'footer.noMatchCapped': '0 matches · {total} items · original order, showing the first {limit} · no name contains “{query}”',
       'error.NOT_FOUND': 'This folder no longer exists',
       'error.NOT_DIRECTORY': 'This path is not a folder',
       'error.ACCESS_DENIED': 'This folder cannot be read (permission denied)',
@@ -88,6 +99,144 @@ window.__ModuleLoader__.load({
     /* ------------------------------------------------------------------ */
     /* Pure helpers (also exercised by the Node tests through __test)      */
     /* ------------------------------------------------------------------ */
+
+    function foldKeyword(value) {
+      if (typeof value !== 'string') return ''
+      let folded = ''
+      for (const character of value) folded += character.toLowerCase()
+      return folded
+    }
+
+    function matchRanges(name, query) {
+      if (typeof name !== 'string' || typeof query !== 'string' || query === '') return []
+      const needle = foldKeyword(query)
+      if (needle === '') return []
+
+      const boundaries = []
+      let folded = ''
+      let offset = 0
+      for (const character of name) {
+        const lower = character.toLowerCase()
+        for (let index = 0; index < lower.length; index += 1) {
+          boundaries.push({ start: offset, end: offset + character.length })
+        }
+        folded += lower
+        offset += character.length
+      }
+
+      const ranges = []
+      let cursor = 0
+      while (cursor + needle.length <= folded.length) {
+        const found = folded.indexOf(needle, cursor)
+        if (found === -1) break
+        const start = boundaries[found].start
+        const end = boundaries[found + needle.length - 1].end
+        const previous = ranges[ranges.length - 1]
+        if (previous !== undefined && start <= previous.end) previous.end = Math.max(previous.end, end)
+        else ranges.push({ start, end })
+        cursor = found + needle.length
+      }
+      return ranges
+    }
+
+    function nameParts(name, ranges) {
+      if (!Array.isArray(ranges) || ranges.length === 0) {
+        return [{ text: name, matched: false, ellipsis: false }]
+      }
+      const parts = []
+      let cursor = 0
+      for (const range of ranges) {
+        if (range.start > cursor) {
+          parts.push({ text: name.slice(cursor, range.start), matched: false, ellipsis: false })
+        }
+        if (range.end > range.start) {
+          parts.push({ text: name.slice(range.start, range.end), matched: true, ellipsis: false })
+        }
+        cursor = Math.max(cursor, range.end)
+      }
+      if (cursor < name.length) {
+        parts.push({ text: name.slice(cursor), matched: false, ellipsis: false })
+      }
+      return parts
+    }
+
+    /**
+     * Keep matched names compact while guaranteeing that the first hit stays
+     * visible. Other complete hits inside the window remain highlighted;
+     * partial occurrences at a cut are excluded rather than split.
+     */
+    function previewNameParts(name, ranges, limit = NAME_PREVIEW_LIMIT) {
+      if (!Array.isArray(ranges) || ranges.length === 0) return nameParts(name, [])
+      const characters = Array.from(name)
+      if (characters.length <= limit) return nameParts(name, ranges)
+
+      const starts = []
+      let offset = 0
+      for (const character of name) {
+        starts.push(offset)
+        offset += character.length
+      }
+      starts.push(offset)
+      const boundaries = new Map(starts.map((value, index) => [value, index]))
+      const first = ranges[0]
+      const firstStart = boundaries.get(first.start)
+      const firstEnd = boundaries.get(first.end)
+      if (firstStart === undefined || firstEnd === undefined) return nameParts(name, ranges)
+
+      let startIndex
+      let endIndex
+      const matchLength = firstEnd - firstStart
+      if (matchLength >= limit) {
+        startIndex = firstStart
+        endIndex = firstEnd
+      } else {
+        const budget = limit - matchLength
+        const before = Math.floor(budget / 2)
+        startIndex = Math.max(0, firstStart - before)
+        endIndex = Math.min(characters.length, firstEnd + budget - (firstStart - startIndex))
+        const used = endIndex - startIndex
+        if (used < limit) {
+          if (startIndex === 0) endIndex = Math.min(characters.length, endIndex + limit - used)
+          else if (endIndex === characters.length) startIndex = Math.max(0, startIndex - (limit - used))
+        }
+      }
+
+      let startOffset = starts[startIndex]
+      let endOffset = starts[endIndex]
+      for (const range of ranges) {
+        if (range.start < startOffset && range.end > startOffset) startOffset = range.end
+        if (range.start < endOffset && range.end > endOffset) endOffset = range.start
+      }
+      if (endOffset <= startOffset) {
+        startOffset = first.start
+        endOffset = first.end
+      }
+
+      const visibleRanges = ranges
+        .filter(range => range.start >= startOffset && range.end <= endOffset)
+        .map(range => ({ start: range.start - startOffset, end: range.end - startOffset }))
+      const parts = []
+      if (startOffset > 0) parts.push({ text: '…', matched: false, ellipsis: true })
+      parts.push(...nameParts(name.slice(startOffset, endOffset), visibleRanges))
+      if (endOffset < name.length) parts.push({ text: '…', matched: false, ellipsis: true })
+      return parts
+    }
+
+    function itemView(state, item, active, stats = listingStats(state)) {
+      const evidenceReady = state.status === 'ready' && state.ranking !== true
+        && typeof state.query === 'string' && state.query !== ''
+      const hasMatches = evidenceReady && stats.matchTotal > 0
+      const ranges = evidenceReady ? matchRanges(item.name, state.query) : []
+      const matched = ranges.length > 0
+      const parts = matched ? previewNameParts(item.name, ranges) : nameParts(item.name, [])
+      if (item.kind === 'directory') parts.push({ text: '/', matched: false, ellipsis: false })
+      const classes = ['amp-picker-item']
+      if (active) classes.push('amp-picker-item-active')
+      if (state.ranking) classes.push('amp-picker-item-pending')
+      if (matched) classes.push('amp-picker-item-matched')
+      else if (hasMatches && !active) classes.push('amp-picker-item-unmatched')
+      return { ranges, matched, dimmed: hasMatches && !matched && !active, parts, className: classes.join(' ') }
+    }
 
     function compareNames(a, b) {
       const folded = a.toLocaleLowerCase().localeCompare(b.toLocaleLowerCase(), undefined, {
@@ -109,12 +258,12 @@ window.__ModuleLoader__.load({
 
     function rankEntries(entries, query = '', limit = DISPLAY_LIMIT) {
       const raw = typeof query === 'string' ? query : ''
-      const needle = raw.toLocaleLowerCase()
+      const needle = foldKeyword(raw)
       if (needle === '') {
         return { items: entries.slice(0, limit), total: entries.length, matchTotal: entries.length }
       }
       const ranked = entries.map(entry => {
-        const lower = entry.name.toLocaleLowerCase()
+        const lower = foldKeyword(entry.name)
         const matched = lower.includes(needle)
         return { entry, matched, prefix: matched && lower.startsWith(needle) ? 0 : 1 }
       })
@@ -214,6 +363,32 @@ window.__ModuleLoader__.load({
       }
       const ranked = rankEntries(state.items, state.query, DISPLAY_LIMIT)
       return { items: ranked.items, total: state.items.length, matchTotal: ranked.matchTotal }
+    }
+
+    function footerNotice(state) {
+      if (state.status !== 'ready') return null
+      const query = typeof state.query === 'string' ? state.query : ''
+      if (state.ranking) return query === '' ? null : { key: 'footer.reordering', params: {} }
+
+      const stats = listingStats(state)
+      const total = Number.isFinite(state.modeTotal) ? state.modeTotal : stats.total
+      const capped = state.capped === true
+      if (query === '') {
+        return capped
+          ? { key: 'footer.total', params: { total: total.toLocaleString(), limit: DISPLAY_LIMIT } }
+          : null
+      }
+
+      const params = {
+        query,
+        match: stats.matchTotal.toLocaleString(),
+        total: total.toLocaleString(),
+        limit: DISPLAY_LIMIT,
+      }
+      if (stats.matchTotal === 0) {
+        return { key: capped ? 'footer.noMatchCapped' : 'footer.noMatch', params }
+      }
+      return { key: capped ? 'footer.matchCapped' : 'footer.match', params }
     }
 
     function visibleFor(state) {
@@ -1263,6 +1438,8 @@ window.__ModuleLoader__.load({
 
       const stats = listingStats(state)
       const visible = stats.items
+      const evidenceReady = state.status === 'ready' && !state.ranking
+        && typeof state.query === 'string' && state.query !== ''
       let body = null
       if (state.status === 'loading' || (state.open && state.showLoading && state.status !== 'ready')) {
         if (state.showLoading || state.status === 'loading') {
@@ -1282,6 +1459,7 @@ window.__ModuleLoader__.load({
           const directory = item.kind === 'directory'
           const label = directory ? `${item.name}/` : item.name
           const hint = item.symlink ? t('symlink') : undefined
+          const view = itemView(state, item, active, stats)
           return h('button', {
             key: `${item.absolute}:${index}`,
             id: `amp-picker-option-${index}`,
@@ -1289,7 +1467,7 @@ window.__ModuleLoader__.load({
             role: 'option',
             tabIndex: -1,
             'aria-selected': active,
-            className: `amp-picker-item${active ? ' amp-picker-item-active' : ''}${state.ranking ? ' amp-picker-item-pending' : ''}`,
+            className: view.className,
             onMouseDown: (event) => {
               event.preventDefault()
               controller.pickAt(index)
@@ -1297,7 +1475,18 @@ window.__ModuleLoader__.load({
             onMouseMove: active ? undefined : () => controller.hoverAt(index),
           },
           h('span', { className: 'amp-picker-item-icon', 'aria-hidden': true }, directory ? h(FolderIcon) : h(FileIcon)),
-          h('span', { className: 'amp-picker-item-name', title: label }, label),
+          h('span', { className: 'amp-picker-item-name', title: label, 'aria-hidden': true },
+            ...view.parts.map((part, partIndex) => {
+              if (part.matched) {
+                return h('mark', { key: `part-${partIndex}`, className: 'amp-picker-name-mark' }, part.text)
+              }
+              return h('span', {
+                key: `part-${partIndex}`,
+                className: `amp-picker-name-part${part.ellipsis ? ' amp-picker-name-ellipsis' : ''}`,
+              }, part.text)
+            })),
+          h('span', { className: 'amp-picker-sr' }, label),
+          view.matched ? h('span', { className: 'amp-picker-sr' }, t('aria.matched')) : null,
           hint !== undefined ? h('span', { className: 'amp-picker-item-description' }, hint) : null,
           directory && item.drillable === true
             ? h('span', { className: 'amp-picker-trailing' },
@@ -1359,7 +1548,8 @@ window.__ModuleLoader__.load({
           if (visible.length === 0) detail = t(emptyKeyFor(state))
           else {
             const current = visible[Math.min(state.highlight, visible.length - 1)]
-            detail = t('announce.item', {
+            const currentMatched = evidenceReady && matchRanges(current.name, state.query).length > 0
+            detail = t(currentMatched ? 'announce.itemMatched' : 'announce.item', {
               name: current.kind === 'directory' ? `${current.name}/` : current.name,
               index: state.highlight + 1,
               total: visible.length,
@@ -1368,17 +1558,8 @@ window.__ModuleLoader__.load({
         }
         announcement = detail === '' ? modeAnnouncement : `${modeAnnouncement} ${detail}`
       }
-      const capNote = state.status === 'ready' && state.capped && !state.ranking
-        ? state.query === ''
-          ? t('footer.total', { total: state.modeTotal.toLocaleString(), limit: DISPLAY_LIMIT })
-          : state.matchTotal === 0
-            ? t('footer.noMatch', { total: state.modeTotal.toLocaleString(), limit: DISPLAY_LIMIT })
-            : t('footer.ranked', {
-              match: state.matchTotal.toLocaleString(),
-              total: state.modeTotal.toLocaleString(),
-              limit: DISPLAY_LIMIT,
-            })
-        : null
+      const notice = footerNotice(state)
+      const noticeText = notice === null ? null : t(notice.key, notice.params)
       const panel = state.open
         ? h('div', {
           ref: setMenuRef,
@@ -1420,7 +1601,7 @@ window.__ModuleLoader__.load({
               controller.cycleMode()
             },
           }, modeText),
-          capNote === null ? null : h('div', { className: 'amp-picker-footer' }, capNote),
+          noticeText === null ? null : h('div', { className: 'amp-picker-footer', title: noticeText }, noticeText),
           h('div', { className: 'amp-picker-legend' }, t('legend'))))
         : null
 
@@ -1487,6 +1668,7 @@ window.__ModuleLoader__.load({
   overflow-y: auto;
 }
 .amp-picker-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1503,7 +1685,23 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-primary);
   text-align: left;
 }
-.amp-picker-item-active { background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.12)); }
+.amp-picker-item-matched { color: var(--dsw-alias-label-primary); }
+.amp-picker-item-matched::before {
+  content: '';
+  position: absolute;
+  inset-block: 8px;
+  inset-inline-start: 2px;
+  width: 0;
+  border-inline-start: 2px solid var(--dsw-alias-state-business-primary);
+  border-radius: 999px;
+  pointer-events: none;
+}
+.amp-picker-item-unmatched { color: var(--dsw-alias-label-secondary); }
+.amp-picker-item-unmatched .amp-picker-item-icon { color: currentColor; }
+.amp-picker-item-active {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.12));
+  color: var(--dsw-alias-label-primary);
+}
 .amp-picker-item-pending { opacity: 0.6; }
 .amp-picker-item-icon {
   display: inline-flex;
@@ -1516,12 +1714,34 @@ window.__ModuleLoader__.load({
 }
 .amp-picker-item-icon svg { width: 14px; height: 14px; }
 .amp-picker-item-name {
+  display: flex;
+  align-items: center;
   flex: 0 1 auto;
   min-width: 0;
   max-width: 70%;
   overflow: hidden;
+  white-space: nowrap;
+}
+.amp-picker-name-part {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.amp-picker-name-ellipsis { flex: none; }
+.amp-picker-name-mark {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding-inline: 1px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .amp-picker-item-description {
   flex: 1;
@@ -1645,9 +1865,12 @@ window.__ModuleLoader__.load({
 }
 .amp-picker-footer {
   padding: 1px 8px 2px;
-  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
   font-size: 11px;
   line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .amp-picker-legend {
   padding: 1px 8px 2px;
@@ -1695,7 +1918,8 @@ window.__ModuleLoader__.load({
       __test: {
         NS, zh, en, MODES, compareNames, compareEntries, rankEntries, nextMode,
         parseAmpToken, isInsideCode, formatMention, samePath, listingStats,
-        visibleFor, emptyKeyFor, normalizeListing, closedState,
+        foldKeyword, matchRanges, nameParts, previewNameParts, itemView, footerNotice,
+        visibleFor, emptyKeyFor, normalizeListing, closedState, NAME_PREVIEW_LIMIT,
       },
     }
   },

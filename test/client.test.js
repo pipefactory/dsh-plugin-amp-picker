@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { rankEntries as hostRankEntries } from '../lib/directory-store.js'
+import { matchRanges as hostMatchRanges } from '../lib/keyword.js'
 
 let definition
 globalThis.window = {
@@ -41,10 +43,17 @@ test('mode cycle is complete, ordered, and starts a fresh picker at all items', 
   assert.equal(t.en['legend'], 'Type a keyword · matches first · → open · ← back · Ctrl+M switch mode · Enter select · Esc close')
   assert.equal(t.zh['empty.match'], undefined)
   assert.equal(t.en['empty.match'], undefined)
-  assert.match(t.zh['footer.ranked'], /命中优先/)
-  assert.match(t.zh['footer.noMatch'], /保持原顺序/)
-  assert.match(t.en['footer.ranked'], /matches first/)
-  assert.match(t.en['footer.noMatch'], /original order/)
+  assert.match(t.zh['footer.match'], /名称包含「\{query\}」/)
+  assert.match(t.zh['footer.matchCapped'], /命中优先，仅显示前 \{limit\} 项/)
+  assert.match(t.zh['footer.noMatch'], /保持普通顺序/)
+  assert.match(t.zh['footer.noMatchCapped'], /保持普通顺序，仅显示前 \{limit\} 项/)
+  assert.match(t.zh['footer.reordering'], /调整顺序/)
+  assert.match(t.en['footer.match'], /name contains “\{query\}”/)
+  assert.match(t.en['footer.noMatch'], /no name contains “\{query\}”/)
+  assert.match(t.en['footer.matchCapped'], /matches first, showing the first \{limit\}/)
+  assert.match(t.en['footer.noMatchCapped'], /original order, showing the first \{limit\}/)
+  assert.match(t.zh['announce.itemMatched'], /名称包含关键词/)
+  assert.match(t.en['announce.itemMatched'], /name contains the keyword/)
   assert.match(t.zh['announce.ranking'], /调整顺序/)
   assert.match(t.en['announce.ranking'], /Reordering/)
 })
@@ -218,4 +227,153 @@ test('normalizeListing rejects malformed payloads and clamps rows', () => {
   assert.equal(files.capped, true)
   assert.throws(() => t.normalizeListing({ ok: true, mode: 'everything', items: [] }),
     error => error.code === 'READ_FAILED')
+})
+
+test('host and client agree on folding, match ranges, and ranking', () => {
+  const names = [
+    'AMP-Picker.md', 'İstanbul.txt', '😀Pick😀.txt', 'a+b(1).txt',
+    'ẞeta.ß.txt', 'pick-one-PICK-two', 'aaaa', '年度报告-报告.md', 'ΟΣ.txt', 'notes.md',
+  ]
+  const queries = ['pick', 'i', 'i\u0307s', '\u0307', 'b(1)', 'ß', 'aa', '报告', 'Σ', 'σ', 'ς', 'zzz', '']
+  for (const name of names) {
+    for (const query of queries) {
+      assert.deepEqual(t.matchRanges(name, query), hostMatchRanges(name, query), `${name} ~ ${query}`)
+    }
+  }
+
+  const entries = names.map((name, index) => ({
+    name,
+    kind: index % 2 === 0 ? 'directory' : 'file',
+  })).sort(t.compareEntries)
+  for (const query of queries) {
+    const host = hostRankEntries(entries, query)
+    const client = t.rankEntries(entries, query)
+    assert.deepEqual(client, host, `ranking parity for ${JSON.stringify(query)}`)
+  }
+})
+
+test('nameParts keeps source text and marks only literal occurrences', () => {
+  const name = '年度报告-报告.md'
+  const ranges = t.matchRanges(name, '报告')
+  const parts = t.nameParts(name, ranges)
+  assert.equal(parts.map(part => part.text).join(''), name)
+  assert.deepEqual(parts.filter(part => part.matched).map(part => part.text), ['报告', '报告'])
+  assert.equal(parts.filter(part => part.matched).every(part => part.ellipsis === false), true)
+  assert.deepEqual(t.nameParts('plain.txt', []), [{ text: 'plain.txt', matched: false, ellipsis: false }])
+})
+
+test('previewNameParts centers on the first hit without splitting any occurrence', () => {
+  const name = `prefix-${'x'.repeat(70)}-pick-middle-pick-tail-${'y'.repeat(30)}`
+  const preview = t.previewNameParts(name, t.matchRanges(name, 'pick'))
+  assert.equal(preview[0].ellipsis, true)
+  assert.equal(preview[preview.length - 1].ellipsis, true)
+  assert.deepEqual(preview.filter(part => part.matched).map(part => part.text), ['pick', 'pick'])
+  const visible = preview.filter(part => !part.ellipsis).map(part => part.text).join('')
+  assert.equal(name.includes(visible), true)
+  assert.equal(visible.length <= t.NAME_PREVIEW_LIMIT, true)
+
+  const boundaryName = `${'x'.repeat(75)}HIT${'y'.repeat(21)}HIT${'z'.repeat(30)}`
+  const boundary = t.previewNameParts(boundaryName, t.matchRanges(boundaryName, 'hit'))
+  assert.deepEqual(boundary.filter(part => part.matched).map(part => part.text), ['HIT'],
+    'a second occurrence cut by the window is omitted rather than partially highlighted')
+  assert.equal(boundary[boundary.length - 1].ellipsis, true)
+
+  const longMatch = `before-${'A'.repeat(60)}-after`
+  const longPreview = t.previewNameParts(longMatch, t.matchRanges(longMatch, 'a'.repeat(60)))
+  assert.deepEqual(longPreview.filter(part => part.matched).map(part => part.text), ['A'.repeat(60)])
+  assert.equal(longPreview.filter(part => part.ellipsis).length, 2)
+})
+
+test('itemView keeps hit state independent from focus and suppresses evidence while ranking', () => {
+  const file = name => ({ name, kind: 'file', absolute: `C:\\w\\${name}`, symlink: false, drillable: false })
+  const directory = name => ({ name, kind: 'directory', absolute: `C:\\w\\${name}`, symlink: false, drillable: true })
+  const base = {
+    ...t.closedState(), open: true, status: 'ready', complete: true, mode: 'all',
+    items: [directory('pick-dir'), file('pick.md'), file('notes.md')], modeTotal: 3,
+  }
+  const state = { ...base, query: 'pick' }
+  const stats = t.listingStats(state)
+
+  const hit = t.itemView(state, file('pick.md'), false, stats)
+  assert.equal(hit.matched, true)
+  assert.equal(hit.dimmed, false)
+  assert.match(hit.className, /amp-picker-item-matched/)
+  assert.doesNotMatch(hit.className, /amp-picker-item-active/)
+  assert.equal(hit.parts.filter(part => part.matched).map(part => part.text).join(''), 'pick')
+
+  const activeHit = t.itemView(state, file('pick.md'), true, stats)
+  assert.match(activeHit.className, /amp-picker-item-active/)
+  assert.match(activeHit.className, /amp-picker-item-matched/)
+  assert.equal(activeHit.matched, true)
+
+  const miss = t.itemView(state, file('notes.md'), false, stats)
+  assert.equal(miss.matched, false)
+  assert.equal(miss.dimmed, true)
+  assert.match(miss.className, /amp-picker-item-unmatched/)
+
+  const activeMiss = t.itemView(state, file('notes.md'), true, stats)
+  assert.equal(activeMiss.matched, false)
+  assert.equal(activeMiss.dimmed, false)
+  assert.match(activeMiss.className, /amp-picker-item-active/)
+  assert.doesNotMatch(activeMiss.className, /amp-picker-item-matched|amp-picker-item-unmatched/)
+
+  const dir = t.itemView(state, directory('pick-dir'), false, stats)
+  assert.equal(dir.matched, true)
+  assert.equal(dir.parts[dir.parts.length - 1].text, '/')
+  assert.equal(dir.parts[dir.parts.length - 1].matched, false)
+
+  const zero = t.itemView({ ...base, query: 'zzz' }, file('pick.md'), false, t.listingStats({ ...base, query: 'zzz' }))
+  assert.equal(zero.matched, false)
+  assert.equal(zero.dimmed, false)
+  assert.doesNotMatch(zero.className, /amp-picker-item-matched|amp-picker-item-unmatched/)
+
+  const empty = t.itemView({ ...base, query: '' }, file('pick.md'), false, t.listingStats({ ...base, query: '' }))
+  assert.equal(empty.matched, false)
+  assert.equal(empty.dimmed, false)
+  assert.doesNotMatch(empty.className, /amp-picker-item-matched|amp-picker-item-unmatched/)
+
+  const paged = {
+    ...base, complete: false, capped: true, modeTotal: 600, matchTotal: 12,
+    query: 'pick', ranking: true, items: [file('pick.md')],
+  }
+  const pending = t.itemView(paged, file('pick.md'), false, t.listingStats(paged))
+  assert.equal(pending.matched, false)
+  assert.equal(pending.dimmed, false)
+  assert.match(pending.className, /amp-picker-item-pending/)
+  assert.doesNotMatch(pending.className, /amp-picker-item-matched|amp-picker-item-unmatched/)
+})
+
+test('footerNotice covers hits, misses, truncation, pending, loading, and empty query', () => {
+  const file = name => ({ name, kind: 'file', absolute: `C:\\w\\${name}`, symlink: false, drillable: false })
+  const base = {
+    ...t.closedState(), open: true, status: 'ready', complete: true, capped: false,
+    mode: 'files', items: [file('pick.md'), file('notes.md')], modeTotal: 2,
+  }
+  assert.equal(t.footerNotice({ ...base, query: '', matchTotal: 2 }), null)
+
+  const hit = t.footerNotice({ ...base, query: 'pick' })
+  assert.equal(hit.key, 'footer.match')
+  assert.deepEqual(hit.params, {
+    query: 'pick', match: '1', total: '2', limit: 500,
+  })
+  const miss = t.footerNotice({ ...base, query: 'zzz' })
+  assert.equal(miss.key, 'footer.noMatch')
+  assert.equal(miss.params.match, '0')
+  assert.equal(miss.params.query, 'zzz')
+
+  const capped = {
+    ...base, complete: false, capped: true, modeTotal: 600, matchTotal: 12,
+    items: [file('pick-0000.md')], query: 'pick',
+  }
+  const cappedHit = t.footerNotice(capped)
+  assert.equal(cappedHit.key, 'footer.matchCapped')
+  assert.equal(cappedHit.params.match, (12).toLocaleString())
+  assert.equal(cappedHit.params.total, (600).toLocaleString())
+  assert.equal(cappedHit.params.limit, 500)
+
+  assert.equal(t.footerNotice({ ...capped, matchTotal: 0 }).key, 'footer.noMatchCapped')
+  assert.equal(t.footerNotice({ ...capped, ranking: true }).key, 'footer.reordering')
+  assert.equal(t.footerNotice({ ...capped, query: '', matchTotal: 600 }).key, 'footer.total')
+  assert.equal(t.footerNotice({ ...base, query: 'pick', status: 'loading' }), null)
+  assert.equal(t.footerNotice({ ...base, query: 'pick', status: 'error' }), null)
 })

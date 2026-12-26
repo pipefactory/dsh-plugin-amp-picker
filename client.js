@@ -1,5 +1,7 @@
+// The module factory id MUST equal package.json's name. DSH matches this id
+// against the package name it mounts; a mismatch silently drops the client half.
 window.__ModuleLoader__.load({
-  id: 'dsh-plugin-amp-picker',
+  id: '@pipefactory/dsh-plugin-amp-picker',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -11,24 +13,34 @@ window.__ModuleLoader__.load({
     const MAX_HEIGHT = 400
     const TOP_MARGIN = 84
     const MAX_LOCAL_CACHE = 64
+    const MODES = Object.freeze(['all', 'directories', 'files'])
 
     const zh = {
       'aria.listbox': '文件和文件夹',
+      'aria.listbox.directories': '文件夹',
+      'aria.listbox.files': '文件',
       'aria.crumbs': '当前文件夹路径',
       'aria.drill': '进入文件夹',
       'aria.loading': '正在读取文件夹',
       'announce.item': '{name}，第 {index} 项，共 {total} 项',
-      'announce.filtering': '正在筛选…',
+      'announce.ranking': '正在调整顺序…',
+      'announce.mode': '显示模式：{mode}',
       'crumb.workspace': '工作区',
       'drill.hint': '进入',
-      'legend': '输入过滤 · → 进入 · ← 返回 · Enter 选择 · Esc 关闭',
+      'legend': '输入关键词 · 命中优先 · → 进入 · ← 返回 · Ctrl+M 切换模式 · Enter 选择 · Esc 关闭',
+      'mode.all': '目录+文件',
+      'mode.directories': '仅目录',
+      'mode.files': '仅文件',
+      'mode.display': '模式：{mode} · {key} 切换',
+      'mode.aria': '显示模式：{mode}；按 {key} 切换',
       'loading': '正在读取文件夹…',
       'empty.dir': '此文件夹为空',
-      'empty.match': '没有匹配项',
+      'empty.noDirs': '此文件夹中没有子文件夹',
+      'empty.noFiles': '此文件夹中没有文件',
       'symlink': '符号链接',
-      'footer.total': '共 {total} 项 · 仅显示前 {limit} 项，继续输入以过滤完整目录',
-      'footer.match': '匹配 {match} 项（共 {total} 项）· 仅显示前 {limit} 项，继续输入以缩小范围',
-      'footer.filtered': '匹配 {match} 项（共 {total} 项）· 已过滤完整目录',
+      'footer.total': '共 {total} 项 · 仅显示前 {limit} 项 · 输入关键词时命中项优先',
+      'footer.ranked': '命中 {match} 项（共 {total} 项）· 命中优先，仅显示前 {limit} 项',
+      'footer.noMatch': '未命中关键词（共 {total} 项）· 保持原顺序，仅显示前 {limit} 项',
       'error.NOT_FOUND': '此文件夹已不存在',
       'error.NOT_DIRECTORY': '此路径不是文件夹',
       'error.ACCESS_DENIED': '无法读取此文件夹（没有访问权限）',
@@ -40,21 +52,30 @@ window.__ModuleLoader__.load({
 
     const en = {
       'aria.listbox': 'Files and folders',
+      'aria.listbox.directories': 'Folders',
+      'aria.listbox.files': 'Files',
       'aria.crumbs': 'Current folder path',
       'aria.drill': 'Open folder',
       'aria.loading': 'Reading folder',
       'announce.item': '{name}, item {index} of {total}',
-      'announce.filtering': 'Filtering…',
+      'announce.ranking': 'Reordering…',
+      'announce.mode': 'Display mode: {mode}',
       'crumb.workspace': 'Workspace',
       'drill.hint': 'Open',
-      'legend': 'Type to filter · → open · ← back · Enter select · Esc close',
+      'legend': 'Type a keyword · matches first · → open · ← back · Ctrl+M switch mode · Enter select · Esc close',
+      'mode.all': 'Folders + files',
+      'mode.directories': 'Folders only',
+      'mode.files': 'Files only',
+      'mode.display': 'Mode: {mode} · {key} to switch',
+      'mode.aria': 'Display mode: {mode}; press {key} to switch',
       'loading': 'Reading folder…',
       'empty.dir': 'This folder is empty',
-      'empty.match': 'No matches',
+      'empty.noDirs': 'This folder has no subfolders',
+      'empty.noFiles': 'This folder has no files',
       'symlink': 'Symbolic link',
-      'footer.total': '{total} items · showing the first {limit}; keep typing to filter the full folder',
-      'footer.match': '{match} matches ({total} total) · showing the first {limit}; keep typing to narrow down',
-      'footer.filtered': '{match} matches ({total} total) · filtered across the full folder',
+      'footer.total': '{total} items · showing the first {limit}; matching items are prioritized when you type a keyword',
+      'footer.ranked': '{match} matches ({total} total) · matches first, showing the first {limit}',
+      'footer.noMatch': 'No keyword matches ({total} total) · keeping the original order, showing the first {limit}',
       'error.NOT_FOUND': 'This folder no longer exists',
       'error.NOT_DIRECTORY': 'This path is not a folder',
       'error.ACCESS_DENIED': 'This folder cannot be read (permission denied)',
@@ -81,27 +102,32 @@ window.__ModuleLoader__.load({
       return compareNames(a.name, b.name)
     }
 
-    function filterEntries(entries, query = '', limit = DISPLAY_LIMIT) {
+    function nextMode(mode) {
+      const index = MODES.indexOf(mode)
+      return MODES[(index === -1 ? 0 : index + 1) % MODES.length]
+    }
+
+    function rankEntries(entries, query = '', limit = DISPLAY_LIMIT) {
       const raw = typeof query === 'string' ? query : ''
       const needle = raw.toLocaleLowerCase()
       if (needle === '') {
         return { items: entries.slice(0, limit), total: entries.length, matchTotal: entries.length }
       }
-      const matches = []
-      for (const entry of entries) {
+      const ranked = entries.map(entry => {
         const lower = entry.name.toLocaleLowerCase()
-        if (!lower.includes(needle)) continue
-        matches.push({ entry, prefix: lower.startsWith(needle) ? 0 : 1 })
-      }
-      matches.sort((a, b) => {
+        const matched = lower.includes(needle)
+        return { entry, matched, prefix: matched && lower.startsWith(needle) ? 0 : 1 }
+      })
+      ranked.sort((a, b) => {
+        if (a.matched !== b.matched) return a.matched ? -1 : 1
         if (a.entry.kind !== b.entry.kind) return a.entry.kind === 'directory' ? -1 : 1
-        if (a.prefix !== b.prefix) return a.prefix - b.prefix
+        if (a.matched && a.prefix !== b.prefix) return a.prefix - b.prefix
         return compareNames(a.entry.name, b.entry.name)
       })
       return {
-        items: matches.slice(0, limit).map(match => match.entry),
+        items: ranked.slice(0, limit).map(match => match.entry),
         total: entries.length,
-        matchTotal: matches.length,
+        matchTotal: ranked.reduce((count, item) => count + (item.matched ? 1 : 0), 0),
       }
     }
 
@@ -177,9 +203,33 @@ window.__ModuleLoader__.load({
       return normalize(a) === normalize(b)
     }
 
+    function listingStats(state) {
+      if (state.status !== 'ready') return { items: [], total: 0, matchTotal: 0 }
+      if (!state.complete) {
+        return {
+          items: state.items,
+          total: Number.isFinite(state.modeTotal) ? state.modeTotal : state.items.length,
+          matchTotal: Number.isFinite(state.matchTotal) ? state.matchTotal : state.items.length,
+        }
+      }
+      const ranked = rankEntries(state.items, state.query, DISPLAY_LIMIT)
+      return { items: ranked.items, total: state.items.length, matchTotal: ranked.matchTotal }
+    }
+
     function visibleFor(state) {
-      if (state.status !== 'ready') return []
-      return state.complete ? filterEntries(state.items, state.query, DISPLAY_LIMIT).items : state.items
+      return listingStats(state).items
+    }
+
+    /** A keyword never empties the list; only the folder or mode can have no candidates. */
+    function emptyKeyFor(state) {
+      const stats = listingStats(state)
+      const eligibleTotal = stats.total
+      if (eligibleTotal === 0) {
+        if (state.directoryTotal === 0) return 'empty.dir'
+        if (state.mode === 'directories') return 'empty.noDirs'
+        if (state.mode === 'files') return 'empty.noFiles'
+      }
+      return 'empty.dir'
     }
 
     function errorKey(code) {
@@ -193,6 +243,9 @@ window.__ModuleLoader__.load({
       if (payload === null || typeof payload !== 'object' || payload.ok !== true || !Array.isArray(payload.items)) {
         throw Object.assign(new Error('invalid listing response'), { code: 'READ_FAILED' })
       }
+      if (payload.mode !== undefined && !MODES.includes(payload.mode)) {
+        throw Object.assign(new Error('invalid listing mode'), { code: 'READ_FAILED' })
+      }
       const items = payload.items
         .filter(item => item && typeof item.absolute === 'string' && typeof item.name === 'string'
           && (item.kind === 'file' || item.kind === 'directory'))
@@ -205,8 +258,13 @@ window.__ModuleLoader__.load({
           absolute: item.absolute,
         }))
       const directoryTotal = Number.isFinite(payload.directoryTotal) ? payload.directoryTotal : items.length
+      const mode = payload.mode === undefined ? 'all' : payload.mode
+      const modeTotal = Number.isFinite(payload.modeTotal)
+        ? payload.modeTotal
+        : (mode === 'all' ? directoryTotal : items.length)
       const complete = payload.complete === true
       return {
+        mode,
         directory: typeof payload.directory === 'string' ? payload.directory : '',
         rootPath: typeof payload.rootPath === 'string' ? payload.rootPath : '',
         rootName: typeof payload.rootName === 'string' ? payload.rootName : '',
@@ -215,6 +273,7 @@ window.__ModuleLoader__.load({
         complete,
         capped: !complete,
         directoryTotal,
+        modeTotal,
         matchTotal: Number.isFinite(payload.matchTotal) ? payload.matchTotal : items.length,
         fetchedAt: Number.isFinite(payload.fetchedAt) ? payload.fetchedAt : Date.now(),
       }
@@ -225,8 +284,8 @@ window.__ModuleLoader__.load({
      * visited directory paints before the fresh disk read finishes.
      */
     const localCache = new Map()
-    function cacheKey(sessionId, segments) {
-      return `${sessionId}\0${segments.join('\0')}`
+    function cacheKey(sessionId, segments, mode = 'all') {
+      return `${sessionId}\0${mode}\0${segments.join('\0')}`
     }
     function cacheGet(key) {
       const item = localCache.get(key)
@@ -257,6 +316,7 @@ window.__ModuleLoader__.load({
     function closedState() {
       return {
         open: false,
+        mode: 'all',
         segments: [],
         query: '',
         status: 'idle',
@@ -265,11 +325,12 @@ window.__ModuleLoader__.load({
         complete: true,
         capped: false,
         directoryTotal: 0,
+        modeTotal: 0,
         matchTotal: 0,
         directoryAbs: '',
         rootName: '',
         pending: false,
-        filtering: false,
+        ranking: false,
         showLoading: false,
         error: null,
         highlight: 0,
@@ -438,11 +499,11 @@ window.__ModuleLoader__.load({
         if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
       }
 
-      async function requestListing({ segments, query, refresh, signal }) {
+      async function requestListing({ segments, query, refresh, signal, mode }) {
         const response = await fetch(new URL(ROUTE, document.baseURI), {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId, segments, query, refresh }),
+          body: JSON.stringify({ sessionId, segments, query, refresh, mode }),
           signal,
         })
         let payload
@@ -459,10 +520,12 @@ window.__ModuleLoader__.load({
 
       function cacheValue(listing) {
         return {
+          mode: listing.mode,
           items: listing.items,
           complete: listing.complete,
           capped: listing.capped,
           directoryTotal: listing.directoryTotal,
+          modeTotal: listing.modeTotal,
           directory: listing.directory,
           rootName: listing.rootName,
           matchTotal: listing.matchTotal,
@@ -479,15 +542,19 @@ window.__ModuleLoader__.load({
         const my = seq
         const controller = new AbortController()
         abort = controller
-        const key = cacheKey(sessionId, segments)
+        const mode = state.mode
+        const key = cacheKey(sessionId, segments, mode)
         const cached = cacheGet(key)
-        const previous = state.status === 'ready' && preservePath === true
+        const previous = state.status === 'ready' && preservePath === true && state.mode === mode
           ? visibleFor(state)[state.highlight]?.absolute
           : undefined
-        if (cached !== undefined) {
+        // A truncated page is only reusable as the unranked base of its own
+        // mode; it is never evidence about a keyword or a different mode.
+        if (cached !== undefined && cached.mode === mode && (cached.complete || query === '')) {
           const cachedItems = cached.items
           let next = {
             ...state,
+            mode,
             segments,
             query,
             status: 'ready',
@@ -496,11 +563,12 @@ window.__ModuleLoader__.load({
             complete: cached.complete,
             capped: cached.capped,
             directoryTotal: cached.directoryTotal,
-            matchTotal: cached.complete ? cachedItems.length : cached.directoryTotal,
+            modeTotal: cached.modeTotal,
+            matchTotal: cached.matchTotal,
             directoryAbs: cached.directory,
             rootName: cached.rootName,
             pending: true,
-            filtering: false,
+            ranking: false,
             showLoading: false,
             error: null,
           }
@@ -512,18 +580,20 @@ window.__ModuleLoader__.load({
         } else {
           state = {
             ...state,
+            mode,
             segments,
             query,
             status: 'loading',
             items: [],
             baseItems: [],
-            complete: true,
+            complete: false,
             capped: false,
             directoryTotal: 0,
+            modeTotal: 0,
             matchTotal: 0,
             directoryAbs: '',
             pending: false,
-            filtering: false,
+            ranking: false,
             showLoading: false,
             error: null,
             highlight: 0,
@@ -534,8 +604,8 @@ window.__ModuleLoader__.load({
           }, LOAD_DELAY_MS)
         }
         try {
-          const listing = await requestListing({ segments, query: '', refresh: true, signal: controller.signal })
-          if (my !== seq || !state.open || disposed) return
+          const listing = await requestListing({ segments, query, refresh: true, signal: controller.signal, mode })
+          if (my !== seq || !state.open || disposed || state.mode !== mode) return
           const cwd = clientCwd()
           if (cwd !== undefined && listing.rootPath !== '' && !samePath(listing.rootPath, cwd)) {
             syncCwd()
@@ -546,30 +616,31 @@ window.__ModuleLoader__.load({
             lastCwd = listing.rootPath
             cwdSeen = true
           }
-          if (listing.complete || state.query === '') cacheSet(key, cacheValue(listing))
-          if (!listing.complete && state.query === '') {
-            const cachedNow = cacheGet(key)
-            if (cachedNow !== undefined) {
-              cachedNow.items = listing.items
-              cachedNow.directoryTotal = listing.directoryTotal
-            }
-          }
           const currentQuery = state.query
+          // Typing while a truncated page is loading needs another Host-side
+          // ranking; an old page must never become selectable under a new query.
+          if (!listing.complete && currentQuery !== query) {
+            void loadFresh(segments, currentQuery, false)
+            return
+          }
+          if (listing.complete || query === '') cacheSet(key, cacheValue(listing))
           let next = {
             ...state,
+            mode,
             segments: listing.segments,
             query: currentQuery,
             status: 'ready',
             items: listing.items,
-            baseItems: listing.items,
+            baseItems: listing.complete || query === '' ? listing.items : state.baseItems,
             complete: listing.complete,
             capped: listing.capped,
             directoryTotal: listing.directoryTotal,
-            matchTotal: listing.complete ? listing.items.length : listing.matchTotal,
+            modeTotal: listing.modeTotal,
+            matchTotal: listing.matchTotal,
             directoryAbs: listing.directory,
             rootName: listing.rootName,
             pending: false,
-            filtering: false,
+            ranking: false,
             showLoading: false,
             error: null,
           }
@@ -578,7 +649,6 @@ window.__ModuleLoader__.load({
           if (next.highlight >= visible.length) next.highlight = 0
           state = next
           emit()
-          if (!listing.complete && currentQuery !== '') loadFilter(currentQuery)
         } catch (error) {
           if (my !== seq || !state.open || disposed || error?.name === 'AbortError') return
           set({
@@ -589,9 +659,10 @@ window.__ModuleLoader__.load({
             complete: false,
             capped: false,
             directoryTotal: 0,
+            modeTotal: 0,
             matchTotal: 0,
             pending: false,
-            filtering: false,
+            ranking: false,
             showLoading: false,
             highlight: 0,
           })
@@ -605,19 +676,20 @@ window.__ModuleLoader__.load({
 
       /**
        * Oversized directories only send their first 500 rows to the browser.
-       * Query changes therefore ask the Host to filter the full snapshot.
+       * Query changes therefore ask the Host to rank the full snapshot.
        */
-      async function loadFilter(query) {
+      async function loadRanking(query) {
         if (!state.open || state.complete) return
+        const mode = state.mode
         if (query === '') {
           cancelNetwork()
           state = {
             ...state,
             query: '',
             items: state.baseItems,
-            matchTotal: state.directoryTotal,
+            matchTotal: state.modeTotal,
             pending: false,
-            filtering: false,
+            ranking: false,
             showLoading: false,
             highlight: 0,
           }
@@ -629,11 +701,11 @@ window.__ModuleLoader__.load({
         const controller = new AbortController()
         abort = controller
         const refresh = state.pending === true
-        state = { ...state, query, filtering: true, showLoading: false, highlight: 0 }
+        state = { ...state, query, ranking: true, showLoading: false, highlight: 0 }
         emit()
         try {
-          const listing = await requestListing({ segments: state.segments, query, refresh, signal: controller.signal })
-          if (my !== seq || !state.open || disposed) return
+          const listing = await requestListing({ segments: state.segments, query, refresh, signal: controller.signal, mode })
+          if (my !== seq || !state.open || disposed || state.mode !== mode) return
           const cwd = clientCwd()
           if (cwd !== undefined && listing.rootPath !== '' && !samePath(listing.rootPath, cwd)) {
             syncCwd()
@@ -642,26 +714,26 @@ window.__ModuleLoader__.load({
           }
           const currentQuery = state.query
           if (currentQuery !== query) return
-          set({
+          if (listing.complete) cacheSet(cacheKey(sessionId, state.segments, mode), cacheValue(listing))
+          state = {
+            ...state,
             status: 'ready',
             items: listing.items,
+            baseItems: listing.complete ? listing.items : state.baseItems,
             complete: listing.complete,
             capped: listing.capped,
             directoryTotal: listing.directoryTotal,
+            modeTotal: listing.modeTotal,
             matchTotal: listing.matchTotal,
             pending: false,
-            filtering: false,
+            ranking: false,
             showLoading: false,
             error: null,
             highlight: 0,
             directoryAbs: listing.directory,
             rootName: listing.rootName,
-          })
-          if (listing.complete) {
-            state = { ...state, items: listing.items, baseItems: listing.items }
-            cacheSet(cacheKey(sessionId, state.segments), cacheValue(listing))
-            emit()
           }
+          emit()
         } catch (error) {
           if (my !== seq || !state.open || disposed || error?.name === 'AbortError') return
           set({
@@ -671,9 +743,10 @@ window.__ModuleLoader__.load({
             complete: false,
             capped: false,
             directoryTotal: 0,
+            modeTotal: 0,
             matchTotal: 0,
             pending: false,
-            filtering: false,
+            ranking: false,
             showLoading: false,
             highlight: 0,
           })
@@ -696,12 +769,18 @@ window.__ModuleLoader__.load({
         }
         if (query === '') {
           cancelNetwork()
-          state = { ...state, query: '', items: state.baseItems, matchTotal: state.directoryTotal, highlight: 0, filtering: false }
+          state = { ...state, query: '', items: state.baseItems, matchTotal: state.modeTotal, highlight: 0, ranking: false }
           emit()
           void loadFresh(state.segments, '', true)
           return
         }
-        void loadFilter(query)
+        void loadRanking(query)
+      }
+
+      function cycleMode() {
+        if (!state.open) return
+        state = { ...state, mode: nextMode(state.mode), highlight: 0 }
+        void loadFresh(state.segments, state.query, false)
       }
 
       function syncTokenNow() {
@@ -814,7 +893,7 @@ window.__ModuleLoader__.load({
       }
 
       function drillAt(index) {
-        if (!state.open || state.status !== 'ready' || state.filtering) return
+        if (!state.open || state.status !== 'ready' || state.ranking) return
         const items = currentVisible()
         const item = items[index]
         if (item === undefined || item.drillable !== true) return
@@ -841,7 +920,7 @@ window.__ModuleLoader__.load({
       }
 
       function pickAt(index) {
-        if (!state.open || state.status !== 'ready' || state.filtering) return
+        if (!state.open || state.status !== 'ready' || state.ranking) return
         const item = currentVisible()[index]
         if (item === undefined) return
         const facadeObject = facade()
@@ -951,6 +1030,12 @@ window.__ModuleLoader__.load({
           return
         }
         if (!eventBelongsToPicker(event.target)) return
+        if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
+          && (event.key === 'm' || event.key === 'M')) {
+          stopConsume(event)
+          if (!event.repeat) cycleMode()
+          return
+        }
         if (event.ctrlKey || event.altKey || event.metaKey) {
           scheduleSync()
           return
@@ -1076,6 +1161,7 @@ window.__ModuleLoader__.load({
         pickAt,
         drillAt,
         goToDepth,
+        cycleMode,
       }
     }
 
@@ -1160,7 +1246,7 @@ window.__ModuleLoader__.load({
           window.removeEventListener('resize', fit)
           window.removeEventListener('scroll', fit, true)
         }
-      }, [state.open, state.items, state.query, state.segments, state.status, state.showLoading])
+      }, [state.open, state.items, state.query, state.segments, state.status, state.showLoading, state.mode])
       const updateOverflow = React.useCallback(() => {
         const viewport = viewportRef.current
         setOverflowBelow(viewport !== null && viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight - 1)
@@ -1173,9 +1259,10 @@ window.__ModuleLoader__.load({
         const id = `amp-picker-option-${state.highlight}`
         const element = document.getElementById(id)
         element?.scrollIntoView?.({ block: 'nearest' })
-      }, [state.open, state.highlight, state.items, state.query, state.status, state.filtering])
+      }, [state.open, state.highlight, state.items, state.query, state.status, state.ranking, state.mode])
 
-      const visible = visibleFor(state)
+      const stats = listingStats(state)
+      const visible = stats.items
       let body = null
       if (state.status === 'loading' || (state.open && state.showLoading && state.status !== 'ready')) {
         if (state.showLoading || state.status === 'loading') {
@@ -1188,7 +1275,7 @@ window.__ModuleLoader__.load({
       } else if (state.status === 'error') {
         body = h('div', { role: 'status', className: 'amp-picker-status amp-picker-error' }, t(errorKey(state.error)))
       } else if (state.status === 'ready' && visible.length === 0) {
-        body = h('div', { role: 'status', className: 'amp-picker-status' }, t(state.query === '' && !state.filtering ? 'empty.dir' : 'empty.match'))
+        body = h('div', { role: 'status', className: 'amp-picker-status' }, t(emptyKeyFor(state)))
       } else if (visible.length > 0) {
         body = visible.map((item, index) => {
           const active = index === state.highlight
@@ -1202,7 +1289,7 @@ window.__ModuleLoader__.load({
             role: 'option',
             tabIndex: -1,
             'aria-selected': active,
-            className: `amp-picker-item${active ? ' amp-picker-item-active' : ''}${state.filtering ? ' amp-picker-item-pending' : ''}`,
+            className: `amp-picker-item${active ? ' amp-picker-item-active' : ''}${state.ranking ? ' amp-picker-item-pending' : ''}`,
             onMouseDown: (event) => {
               event.preventDefault()
               controller.pickAt(index)
@@ -1254,29 +1341,43 @@ window.__ModuleLoader__.load({
         : null
 
       const activeId = state.status === 'ready' && visible.length > 0 ? `amp-picker-option-${state.highlight}` : undefined
+      const modeName = t(`mode.${state.mode}`)
+      const modeKey = 'Ctrl+M'
+      const modeText = t('mode.display', { mode: modeName, key: modeKey })
+      const modeLabel = t('mode.aria', { mode: modeName, key: modeKey })
+      const listboxLabel = state.mode === 'directories'
+        ? t('aria.listbox.directories')
+        : state.mode === 'files' ? t('aria.listbox.files') : t('aria.listbox')
       let announcement = ''
       if (state.open) {
-        if (state.filtering) announcement = t('announce.filtering')
-        else if (state.status === 'loading' || (state.showLoading && state.status !== 'ready')) announcement = t('aria.loading')
-        else if (state.status === 'error') announcement = t(errorKey(state.error))
+        const modeAnnouncement = t('announce.mode', { mode: modeName })
+        let detail = ''
+        if (state.ranking) detail = t('announce.ranking')
+        else if (state.status === 'loading' || (state.showLoading && state.status !== 'ready')) detail = t('aria.loading')
+        else if (state.status === 'error') detail = t(errorKey(state.error))
         else if (state.status === 'ready') {
-          if (visible.length === 0) announcement = t(state.query === '' ? 'empty.dir' : 'empty.match')
+          if (visible.length === 0) detail = t(emptyKeyFor(state))
           else {
             const current = visible[Math.min(state.highlight, visible.length - 1)]
-            announcement = t('announce.item', {
+            detail = t('announce.item', {
               name: current.kind === 'directory' ? `${current.name}/` : current.name,
               index: state.highlight + 1,
               total: visible.length,
             })
           }
         }
+        announcement = detail === '' ? modeAnnouncement : `${modeAnnouncement} ${detail}`
       }
-      const capNote = state.status === 'ready' && state.capped && !state.filtering
+      const capNote = state.status === 'ready' && state.capped && !state.ranking
         ? state.query === ''
-          ? t('footer.total', { total: state.directoryTotal.toLocaleString(), limit: DISPLAY_LIMIT })
-          : state.matchTotal > DISPLAY_LIMIT
-            ? t('footer.match', { match: state.matchTotal.toLocaleString(), total: state.directoryTotal.toLocaleString(), limit: DISPLAY_LIMIT })
-            : t('footer.filtered', { match: state.matchTotal.toLocaleString(), total: state.directoryTotal.toLocaleString() })
+          ? t('footer.total', { total: state.modeTotal.toLocaleString(), limit: DISPLAY_LIMIT })
+          : state.matchTotal === 0
+            ? t('footer.noMatch', { total: state.modeTotal.toLocaleString(), limit: DISPLAY_LIMIT })
+            : t('footer.ranked', {
+              match: state.matchTotal.toLocaleString(),
+              total: state.modeTotal.toLocaleString(),
+              limit: DISPLAY_LIMIT,
+            })
         : null
       const panel = state.open
         ? h('div', {
@@ -1299,14 +1400,26 @@ window.__ModuleLoader__.load({
         crumbs,
         h('div', {
           ref: viewportRef,
-          className: `amp-picker-viewport${state.filtering ? ' amp-picker-viewport-pending' : ''}`,
+          className: `amp-picker-viewport${state.ranking ? ' amp-picker-viewport-pending' : ''}`,
           role: 'listbox',
-          'aria-label': t('aria.listbox'),
+          'aria-label': listboxLabel,
           'aria-activedescendant': activeId,
-          'aria-busy': state.status === 'loading' || state.pending || state.filtering || undefined,
+          'aria-busy': state.status === 'loading' || state.pending || state.ranking || undefined,
           onScroll: updateOverflow,
         }, body),
         h('div', { className: 'amp-picker-foot' },
+          h('button', {
+            type: 'button',
+            tabIndex: -1,
+            className: 'amp-picker-mode',
+            title: modeText,
+            'aria-label': modeLabel,
+            onMouseDown: (event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              controller.cycleMode()
+            },
+          }, modeText),
           capNote === null ? null : h('div', { className: 'amp-picker-footer' }, capNote),
           h('div', { className: 'amp-picker-legend' }, t('legend'))))
         : null
@@ -1504,9 +1617,31 @@ window.__ModuleLoader__.load({
 }
 .amp-picker-foot {
   flex: none;
+  min-width: 0;
   margin-top: 2px;
   padding-top: 4px;
   border-top: 0.5px solid var(--dsw-alias-border-l1);
+}
+.amp-picker-mode {
+  display: inline-flex;
+  align-items: center;
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+  margin: 1px 8px 2px;
+  padding: 1px 6px;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.1));
+  color: var(--dsw-alias-label-secondary, var(--dsw-alias-label-primary));
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: left;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .amp-picker-mode:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 }
 .amp-picker-footer {
   padding: 1px 8px 2px;
@@ -1558,9 +1693,9 @@ window.__ModuleLoader__.load({
         }, AmpPickerView)), 'amp-picker: composer overlay')
       },
       __test: {
-        NS, zh, en, compareNames, compareEntries, filterEntries, parseAmpToken,
-        isInsideCode, formatMention, samePath, visibleFor, normalizeListing,
-        closedState,
+        NS, zh, en, MODES, compareNames, compareEntries, rankEntries, nextMode,
+        parseAmpToken, isInsideCode, formatMention, samePath, listingStats,
+        visibleFor, emptyKeyFor, normalizeListing, closedState,
       },
     }
   },

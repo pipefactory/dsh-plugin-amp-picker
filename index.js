@@ -59,6 +59,7 @@ export async function handleList(ctx, store, request) {
       query: body.query,
       refresh: body.refresh,
       signal: request.signal,
+      mode: body.mode,
     })
     return json(200, listing)
   } catch (error) {

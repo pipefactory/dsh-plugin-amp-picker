@@ -29,11 +29,12 @@ window.__ModuleLoader__.load({
       'announce.ranking': '正在调整顺序…',
       'announce.mode': '显示模式：{mode}',
       'crumb.workspace': '工作区',
-      'drill.hint': '进入',
-      'legend': '输入关键词 · 命中优先 · → 进入 · ← 返回 · Ctrl+M 切换模式 · Enter 选择 · Esc 关闭',
+      'drill.hint': '下钻',
+      'legend': 'Tab 下钻 · ← 返回 · Enter 选择 · Esc 关闭',
       'mode.all': '目录+文件',
       'mode.directories': '仅目录',
       'mode.files': '仅文件',
+      'mode.compact': '{mode} · {key}',
       'mode.display': '模式：{mode} · {key} 切换',
       'mode.aria': '显示模式：{mode}；按 {key} 切换',
       'loading': '正在读取文件夹…',
@@ -69,11 +70,12 @@ window.__ModuleLoader__.load({
       'announce.ranking': 'Reordering…',
       'announce.mode': 'Display mode: {mode}',
       'crumb.workspace': 'Workspace',
-      'drill.hint': 'Open',
-      'legend': 'Type a keyword · matches first · → open · ← back · Ctrl+M switch mode · Enter select · Esc close',
+      'drill.hint': 'open',
+      'legend': 'Tab open · ← back · Enter select · Esc close',
       'mode.all': 'Folders + files',
       'mode.directories': 'Folders only',
       'mode.files': 'Files only',
+      'mode.compact': '{mode} · {key}',
       'mode.display': 'Mode: {mode} · {key} to switch',
       'mode.aria': 'Display mode: {mode}; press {key} to switch',
       'loading': 'Reading folder…',
@@ -412,6 +414,40 @@ window.__ModuleLoader__.load({
         || code === 'WORKSPACE_UNAVAILABLE' || code === 'REMOTE_WORKSPACE_UNSUPPORTED'
         || code === 'SYMLINK_NOT_ALLOWED'
       return known ? `error.${code}` : 'error.READ_FAILED'
+    }
+
+    /**
+     * Plain navigation keys after the controller has excluded Ctrl/Alt/Meta.
+     * Plain Tab drills and is swallowed even when it cannot drill; Shift+Tab
+     * keeps the previous close behavior. ArrowRight is deliberately inert.
+     */
+    function keyCommand(event) {
+      if (event === null || typeof event !== 'object') return null
+      switch (event.key) {
+        case 'ArrowUp':
+          return event.shiftKey === true ? 'sync' : 'up'
+        case 'ArrowDown':
+          return event.shiftKey === true ? 'sync' : 'down'
+        case 'ArrowRight':
+          return event.shiftKey === true ? 'sync' : 'swallow'
+        case 'ArrowLeft':
+          return event.shiftKey === true ? 'sync' : 'back'
+        case 'Enter':
+          return event.shiftKey === true ? 'sync' : 'pick'
+        case 'Escape':
+          return 'close'
+        case 'Tab':
+          return event.shiftKey === true ? 'close-passive' : 'drill'
+        case 'Home':
+        case 'End':
+        case 'PageUp':
+        case 'PageDown':
+        case 'Delete':
+        case 'Backspace':
+          return 'sync'
+        default:
+          return null
+      }
     }
 
     function normalizeListing(payload) {
@@ -1215,45 +1251,39 @@ window.__ModuleLoader__.load({
           scheduleSync()
           return
         }
-        switch (event.key) {
-          case 'ArrowUp':
-            if (event.shiftKey) { scheduleSync(); return }
+        switch (keyCommand(event)) {
+          case 'up':
             stopConsume(event)
             moveHighlight(-1)
             return
-          case 'ArrowDown':
-            if (event.shiftKey) { scheduleSync(); return }
+          case 'down':
             stopConsume(event)
             moveHighlight(1)
             return
-          case 'ArrowRight':
-            if (event.shiftKey) { scheduleSync(); return }
+          case 'swallow':
             stopConsume(event)
-            drillHighlighted()
             return
-          case 'ArrowLeft':
-            if (event.shiftKey) { scheduleSync(); return }
+          case 'back':
             stopConsume(event)
             back()
             return
-          case 'Enter':
-            if (event.shiftKey) { scheduleSync(); return }
+          case 'pick':
             stopConsume(event)
             pickHighlighted()
             return
-          case 'Escape':
+          case 'close':
             stopConsume(event)
             close()
             return
-          case 'Tab':
+          case 'close-passive':
+            // Shift+Tab retains the historical close-without-preventDefault path.
             close()
             return
-          case 'Home':
-          case 'End':
-          case 'PageUp':
-          case 'PageDown':
-          case 'Delete':
-          case 'Backspace':
+          case 'drill':
+            stopConsume(event)
+            drillHighlighted()
+            return
+          case 'sync':
             scheduleSync()
             return
           default:
@@ -1490,8 +1520,8 @@ window.__ModuleLoader__.load({
           hint !== undefined ? h('span', { className: 'amp-picker-item-description' }, hint) : null,
           directory && item.drillable === true
             ? h('span', { className: 'amp-picker-trailing' },
+              h('kbd', { className: 'amp-picker-drill-hint', 'aria-hidden': true }, 'Tab'),
               h('span', { className: 'amp-picker-drill-hint-text', 'aria-hidden': true }, t('drill.hint')),
-              h('kbd', { className: 'amp-picker-drill-hint', 'aria-hidden': true }, '→'),
               h('span', {
                 role: 'button',
                 'aria-label': t('aria.drill'),
@@ -1534,6 +1564,8 @@ window.__ModuleLoader__.load({
       const modeKey = 'Ctrl+M'
       const modeText = t('mode.display', { mode: modeName, key: modeKey })
       const modeLabel = t('mode.aria', { mode: modeName, key: modeKey })
+      const modeCompact = t('mode.compact', { mode: modeName, key: modeKey })
+      const legendText = t('legend')
       const listboxLabel = state.mode === 'directories'
         ? t('aria.listbox.directories')
         : state.mode === 'files' ? t('aria.listbox.files') : t('aria.listbox')
@@ -1588,7 +1620,11 @@ window.__ModuleLoader__.load({
           'aria-busy': state.status === 'loading' || state.pending || state.ranking || undefined,
           onScroll: updateOverflow,
         }, body),
-        h('div', { className: 'amp-picker-foot' },
+        h('div', {
+          className: 'amp-picker-foot',
+          role: 'group',
+          'aria-label': [modeLabel, noticeText, legendText].filter(Boolean).join(' '),
+        },
           h('button', {
             type: 'button',
             tabIndex: -1,
@@ -1600,9 +1636,9 @@ window.__ModuleLoader__.load({
               event.stopPropagation()
               controller.cycleMode()
             },
-          }, modeText),
+          }, modeCompact),
           noticeText === null ? null : h('div', { className: 'amp-picker-footer', title: noticeText }, noticeText),
-          h('div', { className: 'amp-picker-legend' }, t('legend'))))
+          h('div', { className: 'amp-picker-legend', title: legendText }, legendText)))
         : null
 
       return h(React.Fragment, null,
@@ -1837,17 +1873,23 @@ window.__ModuleLoader__.load({
 }
 .amp-picker-foot {
   flex: none;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 28px;
   min-width: 0;
   margin-top: 2px;
-  padding-top: 4px;
+  padding: 4px 8px 3px;
   border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 .amp-picker-mode {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  max-width: calc(100% - 16px);
   box-sizing: border-box;
-  margin: 1px 8px 2px;
+  margin: 0;
   padding: 1px 6px;
   border: none;
   border-radius: var(--dsw-radius-sm, 6px);
@@ -1864,7 +1906,9 @@ window.__ModuleLoader__.load({
   .amp-picker-mode:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 }
 .amp-picker-footer {
-  padding: 1px 8px 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-secondary);
   font-size: 11px;
@@ -1873,7 +1917,9 @@ window.__ModuleLoader__.load({
   white-space: nowrap;
 }
 .amp-picker-legend {
-  padding: 1px 8px 2px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;
@@ -1919,7 +1965,7 @@ window.__ModuleLoader__.load({
         NS, zh, en, MODES, compareNames, compareEntries, rankEntries, nextMode,
         parseAmpToken, isInsideCode, formatMention, samePath, listingStats,
         foldKeyword, matchRanges, nameParts, previewNameParts, itemView, footerNotice,
-        visibleFor, emptyKeyFor, normalizeListing, closedState, NAME_PREVIEW_LIMIT,
+        visibleFor, emptyKeyFor, keyCommand, normalizeListing, closedState, NAME_PREVIEW_LIMIT,
       },
     }
   },

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "& quick picker",
-    "description": "Type & in the composer to browse files and folders one level at a time, drill in or go back with the arrow keys, and insert the same native reference as @."
+    "description": "Type & in the composer to browse files and folders one level at a time, press Tab to drill in, ← to go back, and Enter to insert the same native reference as @."
   }
 }

@@ -354,6 +354,23 @@ window.__ModuleLoader__.load({
       return normalize(a) === normalize(b)
     }
 
+    /** Index of an entry by path; -1 means the restore target is not visible. */
+    function indexOfPath(items, absolute) {
+      if (!Array.isArray(items) || typeof absolute !== 'string' || absolute === '') return -1
+      return items.findIndex(item => item !== null && typeof item === 'object' && samePath(item.absolute, absolute))
+    }
+
+    /**
+     * Returning to a destination level highlights the child on the path that
+     * was just left. Depth zero is the workspace directory itself, so its
+     * child is the first directory below the workspace.
+     */
+    function upwardFocus(directories, destinationDepth) {
+      if (!Array.isArray(directories) || !Number.isInteger(destinationDepth) || destinationDepth < 0) return null
+      const target = directories[destinationDepth + 1]
+      return typeof target === 'string' && target !== '' ? target : null
+    }
+
     function listingStats(state) {
       if (state.status !== 'ready') return { items: [], total: 0, matchTotal: 0 }
       if (!state.complete) {
@@ -568,6 +585,13 @@ window.__ModuleLoader__.load({
       let anchor = null
       let menu = null
       const unsubs = []
+      let visitedDirs = []
+      let restoreFocus = null
+      let compositionActive = false
+      let compositionBaseline = null
+      let compositionLastProjection = null
+      let pendingComposition = null
+      let compositionGuardUntil = 0
 
       function emit() {
         for (const listener of listeners) listener()
@@ -691,6 +715,63 @@ window.__ModuleLoader__.load({
         }
       }
 
+      function highlightedAbsolute(snapshot) {
+        if (snapshot === null || snapshot === undefined || snapshot.status !== 'ready' || snapshot.ranking === true) return undefined
+        return visibleFor(snapshot)[snapshot.highlight]?.absolute
+      }
+
+      function sameView(a, b) {
+        return a.segments.length === b.segments.length
+          && a.segments.every((segment, index) => segment === b.segments[index])
+          && a.mode === b.mode
+          && a.query === b.query
+      }
+
+      function rememberVisited(segments, directoryAbs) {
+        if (typeof directoryAbs === 'string' && directoryAbs !== '') visitedDirs[segments.length] = directoryAbs
+      }
+
+      function projectionSnapshot(projection) {
+        if (projection === null || typeof projection.detectText !== 'string') return null
+        const token = parseAmpToken(projection.detectText, projection.caret)
+        return {
+          detectText: projection.detectText,
+          caret: projection.caret,
+          tokenStart: token === null ? null : token.start,
+        }
+      }
+
+      function sameSnapshot(a, b) {
+        return a !== null && b !== null && a.detectText === b.detectText && a.caret === b.caret
+      }
+
+      function resetComposition() {
+        compositionActive = false
+        compositionBaseline = null
+        compositionLastProjection = null
+        pendingComposition = null
+        compositionGuardUntil = 0
+      }
+
+      function openCommittedToken(projection, token) {
+        if (token === null || projection === null) return false
+        if (isInsideCode(projection.detectText.slice(0, token.start))) return false
+        dismissNative()
+        visitedDirs = []
+        restoreFocus = null
+        pendingComposition = null
+        state = {
+          ...closedState(),
+          open: true,
+          query: token.query,
+          tokenStart: token.start,
+          status: 'loading',
+        }
+        emit()
+        void loadFresh([], token.query, {})
+        return true
+      }
+
       function close() {
         pendingAmp = false
         if (pendingAmpTimer !== null) {
@@ -698,6 +779,9 @@ window.__ModuleLoader__.load({
           pendingAmpTimer = null
         }
         cancelNetwork()
+        visitedDirs = []
+        restoreFocus = null
+        pendingComposition = null
         if (state.open) {
           state = closedState()
           emit()
@@ -747,7 +831,7 @@ window.__ModuleLoader__.load({
        * Open or change directory: paint a cached snapshot first if one exists,
        * then always refresh from disk. Only the newest request may publish.
        */
-      async function loadFresh(segments, query, preservePath) {
+      async function loadFresh(segments, query, options = {}) {
         if (!state.open) return
         cancelNetwork()
         const my = seq
@@ -756,9 +840,21 @@ window.__ModuleLoader__.load({
         const mode = state.mode
         const key = cacheKey(sessionId, segments, mode)
         const cached = cacheGet(key)
-        const previous = state.status === 'ready' && preservePath === true && state.mode === mode
+        const restore = options.restore ?? null
+        const keepCurrent = options.keepCurrent !== false
+        const previous = options.preservePath === true && state.status === 'ready' && state.mode === mode
           ? visibleFor(state)[state.highlight]?.absolute
           : undefined
+        const focusIndex = (next) => {
+          const visible = visibleFor(next)
+          let absolute
+          if (restore !== null && restoreFocus === restore) absolute = restore.absolute
+          else {
+            const current = keepCurrent && sameView(state, next) ? highlightedAbsolute(state) : undefined
+            absolute = current ?? previous
+          }
+          return Math.max(0, indexOfPath(visible, absolute))
+        }
         // A truncated page is only reusable as the unranked base of its own
         // mode; it is never evidence about a keyword or a different mode.
         if (cached !== undefined && cached.mode === mode && (cached.complete || query === '')) {
@@ -783,9 +879,8 @@ window.__ModuleLoader__.load({
             showLoading: false,
             error: null,
           }
-          const visible = visibleFor(next)
-          next.highlight = previous === undefined ? 0 : Math.max(0, visible.findIndex(item => item.absolute === previous))
-          if (next.highlight >= visible.length) next.highlight = 0
+          rememberVisited(next.segments, next.directoryAbs)
+          next.highlight = focusIndex(next)
           state = next
           emit()
         } else {
@@ -831,7 +926,7 @@ window.__ModuleLoader__.load({
           // Typing while a truncated page is loading needs another Host-side
           // ranking; an old page must never become selectable under a new query.
           if (!listing.complete && currentQuery !== query) {
-            void loadFresh(segments, currentQuery, false)
+            void loadFresh(segments, currentQuery, {})
             return
           }
           if (listing.complete || query === '') cacheSet(key, cacheValue(listing))
@@ -855,13 +950,14 @@ window.__ModuleLoader__.load({
             showLoading: false,
             error: null,
           }
-          const visible = visibleFor(next)
-          next.highlight = previous === undefined ? 0 : Math.max(0, visible.findIndex(item => item.absolute === previous))
-          if (next.highlight >= visible.length) next.highlight = 0
+          rememberVisited(listing.segments, listing.directory)
+          next.highlight = focusIndex(next)
           state = next
+          if (restore !== null && restoreFocus === restore) restoreFocus = null
           emit()
         } catch (error) {
           if (my !== seq || !state.open || disposed || error?.name === 'AbortError') return
+          if (restore !== null && restoreFocus === restore) restoreFocus = null
           set({
             status: 'error',
             error: error?.code ?? 'READ_FAILED',
@@ -926,6 +1022,7 @@ window.__ModuleLoader__.load({
           const currentQuery = state.query
           if (currentQuery !== query) return
           if (listing.complete) cacheSet(cacheKey(sessionId, state.segments, mode), cacheValue(listing))
+          rememberVisited(listing.segments, listing.directory)
           state = {
             ...state,
             status: 'ready',
@@ -966,6 +1063,7 @@ window.__ModuleLoader__.load({
 
       function updateQuery(query) {
         if (query === state.query) return
+        restoreFocus = null
         if (state.status === 'loading') {
           set({ query, highlight: 0 })
           return
@@ -982,7 +1080,7 @@ window.__ModuleLoader__.load({
           cancelNetwork()
           state = { ...state, query: '', items: state.baseItems, matchTotal: state.modeTotal, highlight: 0, ranking: false }
           emit()
-          void loadFresh(state.segments, '', true)
+          void loadFresh(state.segments, '', { preservePath: true })
           return
         }
         void loadRanking(query)
@@ -990,12 +1088,13 @@ window.__ModuleLoader__.load({
 
       function cycleMode() {
         if (!state.open) return
+        restoreFocus = null
         state = { ...state, mode: nextMode(state.mode), highlight: 0 }
-        void loadFresh(state.segments, state.query, false)
+        void loadFresh(state.segments, state.query, { keepCurrent: false })
       }
 
       function syncTokenNow() {
-        if (!state.open || internalEdit || disposed) return
+        if (!state.open || internalEdit || disposed || compositionActive) return
         const facadeObject = facade()
         const projection = readProjection(facadeObject)
         if (projection === null) {
@@ -1010,10 +1109,47 @@ window.__ModuleLoader__.load({
         updateQuery(token.query)
       }
 
+      function reconcileComposition(projection) {
+        if (compositionActive || pendingComposition === null) return false
+        const pending = pendingComposition
+        const current = projectionSnapshot(projection)
+        if (current === null) return true
+        // The editor facade may still expose the underlined pre-commit text
+        // when compositionend fires. Wait for it to publish the committed
+        // draft instead of filtering with the raw pinyin. Some browsers also
+        // publish the final draft before compositionend, in which case it
+        // already contains the committed data.
+        const matchesBaseline = pending.baseline !== null && sameSnapshot(current, pending.baseline)
+        if (pending.data !== '') {
+          if (matchesBaseline) return true
+          const caret = current.caret
+          if (typeof caret !== 'number' || caret < pending.data.length) return true
+          if (current.detectText.slice(caret - pending.data.length, caret) !== pending.data) return true
+        } else if (pending.lastComposing !== null && sameSnapshot(current, pending.lastComposing) && !matchesBaseline) {
+          return true
+        }
+        pendingComposition = null
+        if (state.open) {
+          syncTokenNow()
+          return true
+        }
+        if (matchesBaseline) return true
+        const token = parseAmpToken(projection.detectText, projection.caret)
+        if (token === null) return true
+        if (pending.baseline !== null && pending.baseline.tokenStart === token.start) return true
+        openCommittedToken(projection, token)
+        return true
+      }
+
       function scheduleSync() {
         if (syncTimer !== null) clearTimeout(syncTimer)
         syncTimer = setTimeout(() => {
           syncTimer = null
+          if (compositionActive) return
+          if (pendingComposition !== null) {
+            reconcileComposition(readProjection(facade()))
+            return
+          }
           syncTokenNow()
         }, 0)
       }
@@ -1024,6 +1160,15 @@ window.__ModuleLoader__.load({
         if (facadeObject === undefined) return
         const projection = readProjection(facadeObject)
         if (projection === null) return
+        if (compositionActive) {
+          const snapshot = projectionSnapshot(projection)
+          if (snapshot !== null) compositionLastProjection = snapshot
+          return
+        }
+        if (pendingComposition !== null) {
+          reconcileComposition(projection)
+          return
+        }
         if (pendingAmp) {
           pendingAmp = false
           if (pendingAmpTimer !== null) {
@@ -1032,18 +1177,7 @@ window.__ModuleLoader__.load({
           }
           if (state.open) return
           const token = parseAmpToken(projection.detectText, projection.caret)
-          if (token === null) return
-          if (isInsideCode(projection.detectText.slice(0, token.start))) return
-          dismissNative()
-          state = {
-            ...closedState(),
-            open: true,
-            query: token.query,
-            tokenStart: token.start,
-            status: 'loading',
-          }
-          emit()
-          void loadFresh([], token.query, false)
+          openCommittedToken(projection, token)
           return
         }
         if (!state.open || internalEdit) return
@@ -1062,6 +1196,7 @@ window.__ModuleLoader__.load({
       function moveHighlight(delta) {
         const items = currentVisible()
         if (items.length === 0) return
+        restoreFocus = null
         const current = Math.min(Math.max(state.highlight, 0), items.length - 1)
         set({ highlight: (current + delta + items.length) % items.length })
       }
@@ -1086,6 +1221,9 @@ window.__ModuleLoader__.load({
 
       function goTo(nextSegments) {
         if (!state.open) return
+        const destinationDepth = nextSegments.length
+        const upward = destinationDepth < state.segments.length
+          && nextSegments.every((segment, index) => segment === state.segments[index])
         internalEdit = true
         let ok = false
         try {
@@ -1098,9 +1236,12 @@ window.__ModuleLoader__.load({
           if (state.open) close()
           return
         }
+        const focus = upward ? upwardFocus(visitedDirs, destinationDepth) : null
+        const restore = focus === null ? null : { absolute: focus, depth: destinationDepth }
         state = { ...state, segments: nextSegments, query: '', highlight: 0 }
+        restoreFocus = restore
         emit()
-        void loadFresh(nextSegments, '', true)
+        void loadFresh(nextSegments, '', restore === null ? {} : { restore })
       }
 
       function drillAt(index) {
@@ -1108,6 +1249,7 @@ window.__ModuleLoader__.load({
         const items = currentVisible()
         const item = items[index]
         if (item === undefined || item.drillable !== true) return
+        visitedDirs[state.segments.length + 1] = item.absolute
         goTo([...state.segments, item.name])
       }
 
@@ -1184,6 +1326,7 @@ window.__ModuleLoader__.load({
         if (!state.open || state.status !== 'ready') return
         const items = currentVisible()
         if (index < 0 || index >= items.length || index === state.highlight) return
+        restoreFocus = null
         set({ highlight: index })
       }
 
@@ -1204,11 +1347,53 @@ window.__ModuleLoader__.load({
         }
       }
 
+      function onCompositionStart(event) {
+        if (disposed || event === null || !editableInCard(event.target)) return
+        pendingAmp = false
+        if (pendingAmpTimer !== null) {
+          clearTimeout(pendingAmpTimer)
+          pendingAmpTimer = null
+        }
+        if (syncTimer !== null) {
+          clearTimeout(syncTimer)
+          syncTimer = null
+        }
+        const snapshot = projectionSnapshot(readProjection(facade()))
+        compositionActive = true
+        compositionBaseline = snapshot
+        compositionLastProjection = snapshot
+        pendingComposition = null
+      }
+
+      function onCompositionEnd(event) {
+        if (!compositionActive) return
+        compositionActive = false
+        pendingComposition = {
+          baseline: compositionBaseline,
+          lastComposing: compositionLastProjection,
+          data: typeof event?.data === 'string' ? event.data : '',
+        }
+        compositionBaseline = null
+        compositionLastProjection = null
+        compositionGuardUntil = Date.now() + 10
+        if (syncTimer !== null) clearTimeout(syncTimer)
+        syncTimer = setTimeout(() => {
+          syncTimer = null
+          if (compositionActive || pendingComposition === null) return
+          reconcileComposition(readProjection(facade()))
+        }, 0)
+      }
+
       function onKeydown(event) {
         if (disposed || event === null) return
-        if (event.isComposing === true || event.keyCode === 229) return
+        if (compositionActive || event.isComposing === true || event.keyCode === 229) return
+        if (Date.now() < compositionGuardUntil) return
         const facadeObject = facade()
         if (facadeObject === undefined) return
+        if (pendingComposition !== null) {
+          reconcileComposition(readProjection(facadeObject))
+          if (pendingComposition !== null) pendingComposition = null
+        }
         if (!state.open) {
           if (event.key !== '&' || event.ctrlKey || event.altKey || event.metaKey) return
           if (!editableInCard(event.target)) return
@@ -1221,6 +1406,8 @@ window.__ModuleLoader__.load({
             && !isInsideCode(projection.detectText.slice(0, existing.start))) {
             stopConsume(event)
             dismissNative()
+            visitedDirs = []
+            restoreFocus = null
             state = {
               ...closedState(),
               open: true,
@@ -1229,7 +1416,7 @@ window.__ModuleLoader__.load({
               status: 'loading',
             }
             emit()
-            void loadFresh([], '', false)
+            void loadFresh([], '', {})
             return
           }
           pendingAmp = true
@@ -1245,6 +1432,12 @@ window.__ModuleLoader__.load({
           && (event.key === 'm' || event.key === 'M')) {
           stopConsume(event)
           if (!event.repeat) cycleMode()
+          return
+        }
+        if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
+          && event.key === 'ArrowLeft') {
+          stopConsume(event)
+          goToDepth(0)
           return
         }
         if (event.ctrlKey || event.altKey || event.metaKey) {
@@ -1298,10 +1491,11 @@ window.__ModuleLoader__.load({
       }
 
       function onSelectionChange() {
-        if (state.open && !internalEdit) scheduleSync()
+        if (state.open && !internalEdit && !compositionActive) scheduleSync()
       }
 
       function onWindowBlur() {
+        resetComposition()
         if (state.open) close()
       }
 
@@ -1312,6 +1506,8 @@ window.__ModuleLoader__.load({
         lastCwd = clientCwd()
         cwdSeen = true
         window.addEventListener('keydown', onKeydown, true)
+        window.addEventListener('compositionstart', onCompositionStart, true)
+        window.addEventListener('compositionend', onCompositionEnd, true)
         window.addEventListener('blur', onWindowBlur)
         document.addEventListener('pointerdown', onPointerDown, true)
         document.addEventListener('selectionchange', onSelectionChange)
@@ -1345,13 +1541,18 @@ window.__ModuleLoader__.load({
           pendingAmpTimer = null
           syncTimer = null
           cancelNetwork()
+          resetComposition()
           window.removeEventListener('keydown', onKeydown, true)
+          window.removeEventListener('compositionstart', onCompositionStart, true)
+          window.removeEventListener('compositionend', onCompositionEnd, true)
           window.removeEventListener('blur', onWindowBlur)
           document.removeEventListener('pointerdown', onPointerDown, true)
           document.removeEventListener('selectionchange', onSelectionChange)
           for (const off of unsubs.splice(0)) {
             try { off?.() } catch {}
           }
+          visitedDirs = []
+          restoreFocus = null
           state = closedState()
         }
       }
@@ -1964,6 +2165,7 @@ window.__ModuleLoader__.load({
       __test: {
         NS, zh, en, MODES, compareNames, compareEntries, rankEntries, nextMode,
         parseAmpToken, isInsideCode, formatMention, samePath, listingStats,
+        indexOfPath, upwardFocus, createPickerController,
         foldKeyword, matchRanges, nameParts, previewNameParts, itemView, footerNotice,
         visibleFor, emptyKeyFor, keyCommand, normalizeListing, closedState, NAME_PREVIEW_LIMIT,
       },

@@ -397,3 +397,178 @@ test('footerNotice covers hits, misses, truncation, pending, loading, and empty 
   assert.equal(t.footerNotice({ ...base, query: 'pick', status: 'loading' }), null)
   assert.equal(t.footerNotice({ ...base, query: 'pick', status: 'error' }), null)
 })
+
+test('reply-file locale and path helpers keep the space independent of display modes', () => {
+  assert.equal(t.zh['space.workspace'], '工作区')
+  assert.equal(t.zh['space.replyFiles'], '回复文件')
+  assert.equal(t.en['space.replyFiles'], 'Reply files')
+  assert.equal(t.zh['space.compact'], '{space} · {key}')
+  assert.equal(t.zh['legend.replyFiles'], 'Enter 选择 · Esc 关闭')
+  assert.doesNotMatch(t.zh['legend.replyFiles'], /Tab|←/)
+  assert.match(t.zh['footer.reply.noMatch'], /按最近回复排序/)
+  assert.match(t.en['footer.reply.matchCapped'], /matches first, showing the first \{limit\}/)
+  assert.equal(t.zh['error.replyReadFailed'], '无法读取本会话的回复文件，请重试')
+  assert.equal(t.closedState().space, 'workspace')
+  assert.equal(t.closedState().reply.status, 'idle')
+
+  assert.equal(t.replyDisplayPath('C:\\ws\\src\\a.ts', 'c:/ws/'), 'src\\a.ts')
+  assert.equal(t.replyDisplayPath('C:\\workspace-other\\a.ts', 'C:\\ws'), 'C:\\workspace-other\\a.ts')
+  assert.equal(t.replyDisplayPath('D:\\out\\a.ts', 'C:\\ws'), 'D:\\out\\a.ts')
+  assert.equal(t.replyDisplayPath('D:\\out\\a.ts', ''), 'D:\\out\\a.ts')
+})
+
+test('path keyword matching folds case and separators without shifting source ranges', () => {
+  const display = 'src\\Mixed\\Report.md'
+  assert.equal(t.foldPathKeyword('A/B\\C'), 'a\\b\\c')
+  for (const query of ['src/', 'SRC\\', 'mixed/', 'report', 'Mixed/Report']) {
+    const ranges = t.matchPathRanges(display, query)
+    assert.ok(ranges.length > 0, query)
+    for (const range of ranges) {
+      assert.ok(range.start >= 0 && range.end <= display.length)
+      assert.equal(display.slice(range.start, range.end).toLowerCase().replace(/\//gu, '\\').includes(query.toLowerCase().replace(/\//gu, '\\')), true)
+    }
+  }
+  assert.deepEqual(t.matchPathRanges(display, 'zzz'), [])
+  assert.deepEqual(t.matchPathRanges(display, ''), [])
+})
+
+test('reply ranking only partitions hits and misses, preserving recency and not preferring prefixes', () => {
+  const entries = [
+    { name: 'unpicker.ts', displayPath: 'src\\unpicker.ts', absolute: 'C:\\ws\\src\\unpicker.ts' },
+    { name: 'picker.ts', displayPath: 'src\\picker.ts', absolute: 'C:\\ws\\src\\picker.ts' },
+    { name: 'notes.md', displayPath: 'notes.md', absolute: 'C:\\ws\\notes.md' },
+  ]
+  const result = t.rankReplyEntries(entries, 'pick')
+  assert.deepEqual(result.items.map(item => item.name), ['unpicker.ts', 'picker.ts', 'notes.md'])
+  assert.equal(result.matchTotal, 2)
+  assert.equal(result.total, 3)
+  const zero = t.rankReplyEntries(entries, 'zzz')
+  assert.deepEqual(zero.items.map(item => item.name), ['unpicker.ts', 'picker.ts', 'notes.md'])
+  assert.equal(zero.matchTotal, 0)
+  const large = Array.from({ length: 510 }, (_, index) => ({
+    name: `f-${index}.txt`, displayPath: `f-${index}.txt`, absolute: `C:\\ws\\f-${index}.txt`,
+  }))
+  large[509] = { name: 'needle.txt', displayPath: 'needle.txt', absolute: 'C:\\ws\\needle.txt' }
+  const needle = t.rankReplyEntries(large, 'needle')
+  assert.equal(needle.items.length, 500, 'unmatched recent rows fill the remaining display slots')
+  assert.equal(needle.items[0].name, 'needle.txt')
+  assert.equal(needle.matchTotal, 1)
+  assert.equal(needle.total, 510)
+})
+
+test('normalizeReplyListing returns flat files with visible paths and no directory drill', () => {
+  assert.throws(() => t.normalizeReplyListing(null), error => error.code === 'READ_FAILED')
+  assert.throws(() => t.normalizeReplyListing({ ok: true, items: {} }), error => error.code === 'READ_FAILED')
+  const normalized = t.normalizeReplyListing({
+    ok: true,
+    rootPath: 'C:\\ws',
+    total: 4,
+    items: [
+      { name: 'b.ts', absolute: 'C:\\ws\\src\\b.ts', kind: 'file' },
+      { name: 'alias.ts', absolute: 'D:\\outside\\alias.ts', kind: 'file' },
+      { name: 'b.ts', absolute: 'c:/ws/src/b.ts', kind: 'file' },
+      { name: 'junk' },
+    ],
+  })
+  assert.equal(normalized.items.length, 2)
+  assert.equal(normalized.rootPath, 'C:\\ws')
+  assert.deepEqual(normalized.items.map(item => [item.displayPath, item.kind, item.drillable]), [
+    ['src\\b.ts', 'file', false],
+    ['D:\\outside\\alias.ts', 'file', false],
+  ])
+})
+
+test('reply item views highlight directory hits, dim misses only when evidence exists, and center path previews', () => {
+  const raw = {
+    ...t.closedState(),
+    open: true,
+    space: 'reply-files',
+    query: 'src/',
+    reply: {
+      ...t.closedReplyState(),
+      status: 'ready',
+      rootPath: 'C:\\ws',
+      items: [
+        {
+          name: 'unpicker.ts', kind: 'file', absolute: 'C:\\ws\\src\\unpicker.ts',
+          displayPath: 'src\\unpicker.ts', drillable: false, symlink: false,
+        },
+        {
+          name: 'notes.md', kind: 'file', absolute: 'C:\\ws\\notes.md',
+          displayPath: 'notes.md', drillable: false, symlink: false,
+        },
+      ],
+    },
+    mode: 'files',
+    segments: [],
+    status: 'ready',
+    items: [],
+  }
+  const active = t.activeView(raw)
+  const stats = t.listingStats(raw)
+  const hit = t.itemView(raw, raw.reply.items[0], false, stats)
+  assert.equal(hit.matched, true)
+  assert.deepEqual(hit.parts.filter(part => part.matched).map(part => part.text), ['src\\'])
+  const miss = t.itemView(raw, raw.reply.items[1], false, stats)
+  assert.equal(miss.matched, false)
+  assert.equal(miss.dimmed, true)
+  assert.equal(t.visibleFor(raw).length, 2)
+  assert.equal(t.emptyKeyFor({ ...active, status: 'ready', items: [] }), 'empty.replyFiles')
+  assert.equal(t.itemView({ ...active, query: 'zzz' }, raw.reply.items[1], false, t.listingStats({ ...raw, query: 'zzz' })).dimmed, false)
+
+  const long = `prefix-${'x'.repeat(70)}\\needle-file.txt`
+  const noHit = t.previewReplyPathParts(long)
+  assert.equal(noHit[0].ellipsis, true)
+  assert.equal(noHit.map(part => part.text).join('').endsWith('needle-file.txt'), true)
+})
+
+test('reply footer notices report matches, misses, recency, and truncation separately from workspace wording', () => {
+  const raw = {
+    ...t.closedState(),
+    open: true,
+    space: 'reply-files',
+    query: '',
+    reply: {
+      ...t.closedReplyState(),
+      status: 'ready',
+      rootPath: 'C:\\ws',
+      items: Array.from({ length: 501 }, (_, index) => ({
+        name: `f-${index}.txt`, displayPath: `f-${index}.txt`, absolute: `C:\\ws\\f-${index}.txt`,
+        kind: 'file', drillable: false, symlink: false,
+      })),
+    },
+  }
+  const capped = t.footerNotice(raw)
+  assert.equal(capped.key, 'footer.reply.total')
+  assert.equal(capped.params.total, '501')
+  assert.equal(capped.params.limit, 500)
+  const hit = t.footerNotice({ ...raw, query: 'f-1' })
+  assert.equal(hit.key, 'footer.reply.matchCapped')
+  assert.equal(t.footerNotice({ ...raw, query: 'zzz' }).key, 'footer.reply.noMatchCapped')
+  const small = {
+    ...raw,
+    reply: { ...raw.reply, items: raw.reply.items.slice(0, 2) },
+  }
+  assert.equal(t.footerNotice(small), null)
+  assert.equal(t.footerNotice({ ...small, query: 'f' }).key, 'footer.reply.match')
+  assert.equal(t.footerNotice({ ...small, query: 'zzz' }).key, 'footer.reply.noMatch')
+})
+
+test('only a durable normally closed Turn end is an eligible reply refresh signal', () => {
+  const turnEnd = kind => ({
+    kind: 'append',
+    entries: [{ type: 'event', event: { type: 'turn/end', data: { reason: { kind } } } }],
+  })
+  assert.equal(t.hasEligibleTurnEnd({ change: turnEnd('completed') }), true)
+  assert.equal(t.hasEligibleTurnEnd({ change: turnEnd('max-tokens') }), true)
+  assert.equal(t.hasEligibleTurnEnd({ change: turnEnd('aborted') }), false)
+  assert.equal(t.hasEligibleTurnEnd({ change: turnEnd('error') }), false)
+  assert.equal(t.hasEligibleTurnEnd({ change: { kind: 'prepend', entries: turnEnd('completed').entries } }), false)
+  assert.equal(t.hasEligibleTurnEnd({
+    change: {
+      kind: 'append',
+      entries: [{ type: 'transient', event: { type: 'assistant/live-chunk' } }],
+    },
+  }), false)
+  assert.equal(t.hasEligibleTurnEnd(null), false)
+})

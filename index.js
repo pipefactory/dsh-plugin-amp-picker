@@ -1,8 +1,10 @@
 import { DirectoryStore, PickerError, parseListRequest } from './lib/directory-store.js'
+import { ReplyFileStore } from './lib/reply-file-store.js'
 
 export const name = 'amp-picker'
-export const inject = ['connection', 'sessions', 'workingDirectory']
+export const inject = ['connection', 'sessions', 'workingDirectory', 'sessionQuery']
 export const ROUTE = '/api/amp-picker.list'
+export const REPLY_ROUTE = '/api/amp-picker.replies'
 
 function json(status, payload) {
   return new Response(JSON.stringify(payload), {
@@ -69,12 +71,78 @@ export async function handleList(ctx, store, request) {
   }
 }
 
+export function parseReplyRequest(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)
+    || typeof body.sessionId !== 'string' || body.sessionId === '') {
+    throw new PickerError('BAD_REQUEST', 'sessionId is required')
+  }
+  return body.sessionId
+}
+
+function currentLocalRoot(ctx, sessionId) {
+  try {
+    const sessions = ctx.get('sessions')
+    const workingDirectory = ctx.get('workingDirectory')
+    const session = sessions?.get?.(sessionId)
+    if (session === undefined || workingDirectory === undefined) return null
+    if (workingDirectory.host(session) !== undefined) return null
+    const root = workingDirectory.get(session)
+    return typeof root === 'string' && root !== '' ? root : null
+  } catch {
+    return null
+  }
+}
+
+/** Authenticated owner-only POST handler for final-reply file mentions. */
+export async function handleReplies(ctx, store, request) {
+  try {
+    let sessionId
+    try {
+      sessionId = parseReplyRequest(await request.json())
+    } catch (error) {
+      if (error instanceof PickerError) throw error
+      throw new PickerError('BAD_REQUEST', 'request body is not valid JSON')
+    }
+    const listing = await store.list(sessionId, { signal: request.signal })
+    if (request.signal.aborted) return json(499, { ok: false, error: { code: 'ABORTED' } })
+    return json(200, {
+      ok: true,
+      rootPath: currentLocalRoot(ctx, sessionId),
+      items: listing.items,
+      total: listing.total,
+    })
+  } catch (error) {
+    if (error?.name === 'AbortError' || error?.code === 'ABORTED') {
+      return json(499, { ok: false, error: { code: 'ABORTED' } })
+    }
+    const picker = error instanceof PickerError
+      ? error
+      : new PickerError('READ_FAILED', error instanceof Error ? error.message : String(error))
+    return json(statusOf(picker.code), { ok: false, error: { code: picker.code, message: picker.message } })
+  }
+}
+
 export function apply(ctx) {
   const store = new DirectoryStore()
+  const replies = new ReplyFileStore({
+    readSession(sessionId) {
+      const sessionQuery = ctx.get('sessionQuery')
+      if (sessionQuery === undefined || typeof sessionQuery.readSession !== 'function') {
+        throw new PickerError('READ_FAILED', 'session history service is unavailable')
+      }
+      return sessionQuery.readSession(sessionId)
+    },
+  })
   ctx.effect(() => ctx.connection.fetch.register({
     path: ROUTE,
     methods: ['POST'],
     requestBody: 'buffered',
     fetch: request => handleList(ctx, store, request),
   }), 'amp-picker: directory listing route')
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: REPLY_ROUTE,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: request => handleReplies(ctx, replies, request),
+  }), 'amp-picker: reply-file listing route')
 }

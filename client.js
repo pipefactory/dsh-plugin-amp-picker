@@ -8,7 +8,10 @@ window.__ModuleLoader__.load({
 
     const NS = 'amp-picker'
     const ROUTE = '/api/amp-picker.list'
+    const REPLY_ROUTE = '/api/amp-picker.replies'
     const DISPLAY_LIMIT = 500
+    const DIRECTORY_MEMORY_PREFIX = 'dsh.amp-picker.last-directory.v1:'
+    const DIRECTORY_MEMORY_VERSION = 1
     const LOAD_DELAY_MS = 80
     const MAX_HEIGHT = 400
     const TOP_MARGIN = 84
@@ -20,17 +23,29 @@ window.__ModuleLoader__.load({
       'aria.listbox': '文件和文件夹',
       'aria.listbox.directories': '文件夹',
       'aria.listbox.files': '文件',
+      'aria.listbox.replyFiles': '最终回复中提及的文件',
       'aria.crumbs': '当前文件夹路径',
       'aria.drill': '进入文件夹',
       'aria.loading': '正在读取文件夹',
+      'aria.loadingReplies': '正在读取回复文件',
       'aria.matched': '名称包含关键词',
+      'aria.matchedPath': '路径包含关键词',
+      'aria.waitingInsert': '等待压缩结束后插入 {name}',
       'announce.item': '{name}，第 {index} 项，共 {total} 项',
       'announce.itemMatched': '{name}，名称包含关键词，第 {index} 项，共 {total} 项',
       'announce.ranking': '正在调整顺序…',
       'announce.mode': '显示模式：{mode}',
+      'announce.space': '空间：{space}',
       'crumb.workspace': '工作区',
       'drill.hint': '下钻',
       'legend': 'Tab 下钻 · ← 返回 · Enter 选择 · Esc 关闭',
+      'legend.replyFiles': 'Enter 选择 · Esc 关闭',
+      'legend.waiting': '压缩结束后插入 · Esc 取消',
+      'space.workspace': '工作区',
+      'space.replyFiles': '回复文件',
+      'space.compact': '{space} · {key}',
+      'space.display': '空间：{space} · {key} 切换',
+      'space.aria': '当前空间：{space}；按 {key} 切换空间',
       'mode.all': '目录+文件',
       'mode.directories': '仅目录',
       'mode.files': '仅文件',
@@ -38,6 +53,8 @@ window.__ModuleLoader__.load({
       'mode.display': '模式：{mode} · {key} 切换',
       'mode.aria': '显示模式：{mode}；按 {key} 切换',
       'loading': '正在读取文件夹…',
+      'loading.replies': '正在读取回复文件…',
+      'empty.replyFiles': '最终回复里还没有可引用的本地文件',
       'empty.dir': '此文件夹为空',
       'empty.noDirs': '此文件夹中没有子文件夹',
       'empty.noFiles': '此文件夹中没有文件',
@@ -48,6 +65,13 @@ window.__ModuleLoader__.load({
       'footer.matchCapped': '命中 {match} 项 · 共 {total} 项 · 命中优先，仅显示前 {limit} 项 · 名称包含「{query}」',
       'footer.noMatch': '命中 0 项 · 共 {total} 项 · 保持普通顺序 · 名称都不包含「{query}」',
       'footer.noMatchCapped': '命中 0 项 · 共 {total} 项 · 保持普通顺序，仅显示前 {limit} 项 · 名称都不包含「{query}」',
+      'footer.waitingPick': '压缩结束后插入「{name}」',
+      'footer.reply.total': '共 {total} 个文件 · 仅显示最近 {limit} 个 · 输入关键词时命中优先',
+      'footer.reply.match': '命中 {match} 个 · 共 {total} 个 · 路径包含「{query}」',
+      'footer.reply.matchCapped': '命中 {match} 个 · 共 {total} 个 · 命中优先，仅显示前 {limit} 个 · 路径包含「{query}」',
+      'footer.reply.noMatch': '命中 0 个 · 共 {total} 个 · 按最近回复排序 · 路径都不包含「{query}」',
+      'footer.reply.noMatchCapped': '命中 0 个 · 共 {total} 个 · 按最近回复排序，仅显示最近 {limit} 个 · 路径都不包含「{query}」',
+      'notice.insertFailed': '未能插入引用，请重新选择',
       'error.NOT_FOUND': '此文件夹已不存在',
       'error.NOT_DIRECTORY': '此路径不是文件夹',
       'error.ACCESS_DENIED': '无法读取此文件夹（没有访问权限）',
@@ -55,23 +79,36 @@ window.__ModuleLoader__.load({
       'error.REMOTE_WORKSPACE_UNSUPPORTED': '当前会话使用非本机工作区，暂不支持',
       'error.SYMLINK_NOT_ALLOWED': '不进入符号链接或 junction',
       'error.READ_FAILED': '无法读取此文件夹',
+      'error.replyReadFailed': '无法读取本会话的回复文件，请重试',
     }
 
     const en = {
       'aria.listbox': 'Files and folders',
       'aria.listbox.directories': 'Folders',
       'aria.listbox.files': 'Files',
+      'aria.listbox.replyFiles': 'Files mentioned in final replies',
       'aria.crumbs': 'Current folder path',
       'aria.drill': 'Open folder',
       'aria.loading': 'Reading folder',
+      'aria.loadingReplies': 'Reading reply files',
       'aria.matched': 'name contains the keyword',
+      'aria.matchedPath': 'path contains the keyword',
+      'aria.waitingInsert': 'Waiting to insert {name} after compaction',
       'announce.item': '{name}, item {index} of {total}',
       'announce.itemMatched': '{name}, name contains the keyword, item {index} of {total}',
       'announce.ranking': 'Reordering…',
       'announce.mode': 'Display mode: {mode}',
+      'announce.space': 'Space: {space}',
       'crumb.workspace': 'Workspace',
       'drill.hint': 'open',
       'legend': 'Tab open · ← back · Enter select · Esc close',
+      'legend.replyFiles': 'Enter select · Esc close',
+      'legend.waiting': 'Insert after compaction · Esc cancel',
+      'space.workspace': 'Workspace',
+      'space.replyFiles': 'Reply files',
+      'space.compact': '{space} · {key}',
+      'space.display': 'Space: {space} · {key} to switch',
+      'space.aria': 'Current space: {space}; press {key} to switch space',
       'mode.all': 'Folders + files',
       'mode.directories': 'Folders only',
       'mode.files': 'Files only',
@@ -79,6 +116,8 @@ window.__ModuleLoader__.load({
       'mode.display': 'Mode: {mode} · {key} to switch',
       'mode.aria': 'Display mode: {mode}; press {key} to switch',
       'loading': 'Reading folder…',
+      'loading.replies': 'Reading reply files…',
+      'empty.replyFiles': 'No local files have been mentioned in final replies yet',
       'empty.dir': 'This folder is empty',
       'empty.noDirs': 'This folder has no subfolders',
       'empty.noFiles': 'This folder has no files',
@@ -89,6 +128,13 @@ window.__ModuleLoader__.load({
       'footer.matchCapped': '{match} matches · {total} items · matches first, showing the first {limit} · name contains “{query}”',
       'footer.noMatch': '0 matches · {total} items · original order · no name contains “{query}”',
       'footer.noMatchCapped': '0 matches · {total} items · original order, showing the first {limit} · no name contains “{query}”',
+      'footer.waitingPick': 'Will insert “{name}” after compaction',
+      'footer.reply.total': '{total} files · showing the {limit} most recent; matching files are prioritized when you type a keyword',
+      'footer.reply.match': '{match} matches · {total} files · path contains “{query}”',
+      'footer.reply.matchCapped': '{match} matches · {total} files · matches first, showing the first {limit} · path contains “{query}”',
+      'footer.reply.noMatch': '0 matches · {total} files · ordered by recent replies · no path contains “{query}”',
+      'footer.reply.noMatchCapped': '0 matches · {total} files · ordered by recent replies, showing the {limit} most recent · no path contains “{query}”',
+      'notice.insertFailed': 'Could not insert the reference. Choose it again.',
       'error.NOT_FOUND': 'This folder no longer exists',
       'error.NOT_DIRECTORY': 'This path is not a folder',
       'error.ACCESS_DENIED': 'This folder cannot be read (permission denied)',
@@ -96,6 +142,7 @@ window.__ModuleLoader__.load({
       'error.REMOTE_WORKSPACE_UNSUPPORTED': 'This session uses a non-local workspace, which is not supported yet',
       'error.SYMLINK_NOT_ALLOWED': 'Symbolic links and junctions are not entered',
       'error.READ_FAILED': 'This folder could not be read',
+      'error.replyReadFailed': 'Reply files for this session could not be read. Try again.',
     }
 
     /* ------------------------------------------------------------------ */
@@ -139,6 +186,84 @@ window.__ModuleLoader__.load({
         cursor = found + needle.length
       }
       return ranges
+    }
+
+    function foldPathKeyword(value) {
+      if (typeof value !== 'string') return ''
+      let folded = ''
+      for (const character of value) {
+        folded += character.toLowerCase().replace(/\//gu, '\\')
+      }
+      return folded
+    }
+
+    /**
+     * Path matching keeps the same literal semantics as name matching, while
+     * treating both Windows separators as equivalent. Ranges still index the
+     * original display text so directory hits can be marked in place.
+     */
+    function matchPathRanges(displayPath, query) {
+      if (typeof displayPath !== 'string' || typeof query !== 'string' || query === '') return []
+      const needle = foldPathKeyword(query)
+      if (needle === '') return []
+      const boundaries = []
+      let folded = ''
+      let offset = 0
+      for (const character of displayPath) {
+        const normalized = character.toLowerCase().replace(/\//gu, '\\')
+        for (let index = 0; index < normalized.length; index += 1) {
+          boundaries.push({ start: offset, end: offset + character.length })
+        }
+        folded += normalized
+        offset += character.length
+      }
+      const ranges = []
+      let cursor = 0
+      while (cursor + needle.length <= folded.length) {
+        const found = folded.indexOf(needle, cursor)
+        if (found === -1) break
+        const start = boundaries[found].start
+        const end = boundaries[found + needle.length - 1].end
+        const previous = ranges[ranges.length - 1]
+        if (previous !== undefined && start <= previous.end) previous.end = Math.max(previous.end, end)
+        else ranges.push({ start, end })
+        cursor = found + needle.length
+      }
+      return ranges
+    }
+
+    function replyDisplayPath(absolute, rootPath) {
+      if (typeof absolute !== 'string') return ''
+      if (typeof rootPath !== 'string' || rootPath === '') return absolute
+      const root = rootPath.replace(/\//gu, '\\').replace(/\\+$/gu, '')
+      if (root === '') return absolute
+      if (absolute.length > root.length && absolute.slice(0, root.length).toLowerCase() === root.toLowerCase()
+        && (absolute[root.length] === '\\' || absolute[root.length] === '/')) {
+        return absolute.slice(root.length + 1)
+      }
+      return absolute
+    }
+
+    /**
+     * Reply files are already ordered by recency. Search only partitions hits
+     * from misses; each partition keeps that order (no prefix-hit preference).
+     */
+    function rankReplyEntries(entries, query = '', limit = DISPLAY_LIMIT) {
+      const list = Array.isArray(entries) ? entries : []
+      if (typeof query !== 'string' || query === '') {
+        return { items: list.slice(0, limit), total: list.length, matchTotal: list.length }
+      }
+      const matched = []
+      const unmatched = []
+      for (const entry of list) {
+        if (matchPathRanges(entry.displayPath, query).length > 0) matched.push(entry)
+        else unmatched.push(entry)
+      }
+      return {
+        items: matched.concat(unmatched).slice(0, limit),
+        total: list.length,
+        matchTotal: matched.length,
+      }
     }
 
     function nameParts(name, ranges) {
@@ -225,19 +350,34 @@ window.__ModuleLoader__.load({
     }
 
     function itemView(state, item, active, stats = listingStats(state)) {
+      state = activeView(state)
       const evidenceReady = state.status === 'ready' && state.ranking !== true
         && typeof state.query === 'string' && state.query !== ''
       const hasMatches = evidenceReady && stats.matchTotal > 0
-      const ranges = evidenceReady ? matchRanges(item.name, state.query) : []
+      const replyFiles = state.space === 'reply-files'
+      const displayText = replyFiles ? item.displayPath : item.name
+      const ranges = evidenceReady
+        ? (replyFiles ? matchPathRanges(displayText, state.query) : matchRanges(displayText, state.query))
+        : []
       const matched = ranges.length > 0
-      const parts = matched ? previewNameParts(item.name, ranges) : nameParts(item.name, [])
-      if (item.kind === 'directory') parts.push({ text: '/', matched: false, ellipsis: false })
+      const parts = matched
+        ? previewNameParts(displayText, ranges)
+        : (replyFiles ? previewReplyPathParts(displayText) : nameParts(displayText, []))
+      if (!replyFiles && item.kind === 'directory') parts.push({ text: '/', matched: false, ellipsis: false })
       const classes = ['amp-picker-item']
       if (active) classes.push('amp-picker-item-active')
       if (state.ranking) classes.push('amp-picker-item-pending')
       if (matched) classes.push('amp-picker-item-matched')
       else if (hasMatches && !active) classes.push('amp-picker-item-unmatched')
       return { ranges, matched, dimmed: hasMatches && !matched && !active, parts, className: classes.join(' ') }
+    }
+
+    /** Without a hit, reply rows keep the filename tail readable. */
+    function previewReplyPathParts(displayPath, limit = NAME_PREVIEW_LIMIT) {
+      const characters = Array.from(displayPath)
+      if (characters.length <= limit) return nameParts(displayPath, [])
+      const tail = characters.slice(-limit).join('')
+      return [{ text: '…', matched: false, ellipsis: true }, ...nameParts(tail, [])]
     }
 
     function compareNames(a, b) {
@@ -348,10 +488,89 @@ window.__ModuleLoader__.load({
       return /\s/u.test(pathText) ? `@"${pathText}"` : `@${pathText}`
     }
 
+    function referenceFor(item) {
+      if (item === null || typeof item !== 'object') return null
+      const mention = formatMention(item.absolute, item.kind)
+      if (mention === null) return null
+      return {
+        source: 'reference',
+        ref: mention,
+        label: item.kind === 'directory' ? `${item.name}/` : item.name,
+        appearance: item.kind === 'directory' ? 'folder' : 'file',
+        clipboardText: mention,
+      }
+    }
+
     function samePath(a, b) {
       if (typeof a !== 'string' || typeof b !== 'string') return false
       const normalize = value => value.replace(/\//g, '\\').replace(/\\+$/u, '').toLocaleLowerCase()
       return normalize(a) === normalize(b)
+    }
+
+    /** A lexical, trailing-slash-free spelling of an absolute Windows path. */
+    function normalizeLocalPath(value) {
+      if (typeof value !== 'string' || value === '' || value.includes('\0')) return null
+      const normalized = value.replace(/\//g, '\\').replace(/\\+$/u, '')
+      const absolute = /^[A-Za-z]:(?:\\|$)/u.test(normalized)
+        || /^\\\\[^\\]+\\[^\\]+/u.test(normalized)
+      return absolute ? normalized : null
+    }
+
+    function folderSegmentsInRoot(root, directory) {
+      const rootPath = normalizeLocalPath(root)
+      const directoryPath = normalizeLocalPath(directory)
+      if (rootPath === null || directoryPath === null) return null
+      if (samePath(rootPath, directoryPath)) return []
+      const prefix = rootPath.endsWith('\\') ? rootPath : `${rootPath}\\`
+      if (!directoryPath.toLocaleLowerCase().startsWith(prefix.toLocaleLowerCase())) return null
+      const rest = directoryPath.slice(prefix.length)
+      if (rest === '') return []
+      const segments = rest.split('\\')
+      if (segments.some(segment => segment === '' || segment === '.' || segment === '..')) return null
+      return segments
+    }
+
+    function parentLocalDirectory(value) {
+      const normalized = normalizeLocalPath(value)
+      if (normalized === null) return null
+      if (/^[A-Za-z]:\\/u.test(normalized)) {
+        const index = normalized.lastIndexOf('\\')
+        if (index < 2) return null
+        return index === 2 ? `${normalized.slice(0, 2)}\\` : normalized.slice(0, index)
+      }
+      if (!normalized.startsWith('\\\\')) return null
+      const parts = normalized.slice(2).split('\\')
+      if (parts.length < 3) return null
+      return normalized.slice(0, normalized.lastIndexOf('\\'))
+    }
+
+    function localPathAtDepth(root, segments, depth) {
+      const base = normalizeLocalPath(root)
+      if (base === null || !Array.isArray(segments) || !Number.isInteger(depth)
+        || depth < 0 || depth > segments.length) return null
+      if (depth === 0) return base
+      return `${base}\\${segments.slice(0, depth).join('\\')}`
+    }
+
+    function normalizeDirectoryMemory(value, sessionId) {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)
+        || value.version !== DIRECTORY_MEMORY_VERSION || value.sessionId !== sessionId
+        || typeof value.workspaceRoot !== 'string' || typeof value.directoryAbs !== 'string'
+        || !Array.isArray(value.segments) || value.segments.length > 256) return null
+      if (value.segments.some(segment => typeof segment !== 'string' || segment === ''
+        || segment === '.' || segment === '..' || /[\\/]/u.test(segment))) return null
+      const relative = folderSegmentsInRoot(value.workspaceRoot, value.directoryAbs)
+      if (relative === null || relative.length !== value.segments.length) return null
+      if (!relative.every((segment, index) => segment.toLocaleLowerCase() === value.segments[index].toLocaleLowerCase())) {
+        return null
+      }
+      return {
+        version: DIRECTORY_MEMORY_VERSION,
+        sessionId,
+        workspaceRoot: value.workspaceRoot,
+        directoryAbs: value.directoryAbs,
+        segments: [...value.segments],
+      }
     }
 
     /** Index of an entry by path; -1 means the restore target is not visible. */
@@ -372,7 +591,12 @@ window.__ModuleLoader__.load({
     }
 
     function listingStats(state) {
+      state = activeView(state)
       if (state.status !== 'ready') return { items: [], total: 0, matchTotal: 0 }
+      if (state.space === 'reply-files') {
+        const ranked = rankReplyEntries(state.items, state.query, DISPLAY_LIMIT)
+        return { items: ranked.items, total: ranked.total, matchTotal: ranked.matchTotal }
+      }
       if (!state.complete) {
         return {
           items: state.items,
@@ -385,13 +609,37 @@ window.__ModuleLoader__.load({
     }
 
     function footerNotice(state) {
+      state = activeView(state)
       if (state.status !== 'ready') return null
+      if (typeof state.pendingPick === 'string' && state.pendingPick !== '') {
+        return { key: 'footer.waitingPick', params: { name: state.pendingPick } }
+      }
+      if (typeof state.notice === 'string' && state.notice !== '') {
+        return { key: state.notice, params: {} }
+      }
       const query = typeof state.query === 'string' ? state.query : ''
       if (state.ranking) return query === '' ? null : { key: 'footer.reordering', params: {} }
 
       const stats = listingStats(state)
       const total = Number.isFinite(state.modeTotal) ? state.modeTotal : stats.total
       const capped = state.capped === true
+      if (state.space === 'reply-files') {
+        if (query === '') {
+          return capped
+            ? { key: 'footer.reply.total', params: { total: total.toLocaleString(), limit: DISPLAY_LIMIT } }
+            : null
+        }
+        const params = {
+          query,
+          match: stats.matchTotal.toLocaleString(),
+          total: total.toLocaleString(),
+          limit: DISPLAY_LIMIT,
+        }
+        if (stats.matchTotal === 0) {
+          return { key: capped ? 'footer.reply.noMatchCapped' : 'footer.reply.noMatch', params }
+        }
+        return { key: capped ? 'footer.reply.matchCapped' : 'footer.reply.match', params }
+      }
       if (query === '') {
         return capped
           ? { key: 'footer.total', params: { total: total.toLocaleString(), limit: DISPLAY_LIMIT } }
@@ -416,6 +664,8 @@ window.__ModuleLoader__.load({
 
     /** A keyword never empties the list; only the folder or mode can have no candidates. */
     function emptyKeyFor(state) {
+      state = activeView(state)
+      if (state.space === 'reply-files') return 'empty.replyFiles'
       const stats = listingStats(state)
       const eligibleTotal = stats.total
       if (eligibleTotal === 0) {
@@ -426,7 +676,8 @@ window.__ModuleLoader__.load({
       return 'empty.dir'
     }
 
-    function errorKey(code) {
+    function errorKey(code, replyFiles = false) {
+      if (replyFiles) return 'error.replyReadFailed'
       const known = code === 'NOT_FOUND' || code === 'NOT_DIRECTORY' || code === 'ACCESS_DENIED'
         || code === 'WORKSPACE_UNAVAILABLE' || code === 'REMOTE_WORKSPACE_UNSUPPORTED'
         || code === 'SYMLINK_NOT_ALLOWED'
@@ -465,6 +716,19 @@ window.__ModuleLoader__.load({
         default:
           return null
       }
+    }
+
+    /**
+     * The reply-files list refreshes on a newly committed, normally closed
+     * Turn. Streaming text/thinking chunks and failed or cancelled turns never
+     * trigger a Host read.
+     */
+    function hasEligibleTurnEnd(windowSnapshot) {
+      const change = windowSnapshot?.change
+      if (change?.kind !== 'append' || !Array.isArray(change.entries)) return false
+      return change.entries.some(entry => entry?.type === 'event'
+        && entry.event?.type === 'turn/end'
+        && (entry.event.data?.reason?.kind === 'completed' || entry.event.data?.reason?.kind === 'max-tokens'))
     }
 
     function normalizeListing(payload) {
@@ -507,6 +771,36 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function normalizeReplyListing(payload) {
+      if (payload === null || typeof payload !== 'object' || payload.ok !== true || !Array.isArray(payload.items)) {
+        throw Object.assign(new Error('invalid reply listing response'), { code: 'READ_FAILED' })
+      }
+      const rootPath = typeof payload.rootPath === 'string' ? payload.rootPath : ''
+      const seen = new Set()
+      const items = []
+      for (const raw of payload.items) {
+        if (raw === null || typeof raw !== 'object'
+          || typeof raw.absolute !== 'string' || raw.absolute === ''
+          || typeof raw.name !== 'string' || raw.name === '') continue
+        const key = raw.absolute.replace(/\//gu, '\\').toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+        items.push({
+          name: raw.name,
+          kind: 'file',
+          absolute: raw.absolute,
+          displayPath: replyDisplayPath(raw.absolute, rootPath),
+          drillable: false,
+          symlink: false,
+        })
+      }
+      return {
+        rootPath,
+        items,
+        total: Number.isFinite(payload.total) ? payload.total : items.length,
+      }
+    }
+
     /**
      * SWR cache lives beside the controller so reopening & or returning to a
      * visited directory paints before the fresh disk read finishes.
@@ -541,9 +835,24 @@ window.__ModuleLoader__.load({
     /* Picker controller                                                   */
     /* ------------------------------------------------------------------ */
 
+    function closedReplyState() {
+      return {
+        status: 'idle',
+        items: [],
+        rootPath: '',
+        total: 0,
+        error: null,
+        showLoading: false,
+        refreshing: false,
+        highlight: 0,
+      }
+    }
+
     function closedState() {
       return {
         open: false,
+        space: 'workspace',
+        reply: closedReplyState(),
         mode: 'all',
         segments: [],
         query: '',
@@ -563,6 +872,43 @@ window.__ModuleLoader__.load({
         error: null,
         highlight: 0,
         tokenStart: 0,
+        detached: false,
+        pendingPick: null,
+        notice: null,
+      }
+    }
+
+    /**
+     * Workspace fields stay parked at the top level while reply updates live
+     * under `reply`. Rendering and navigation consume this unified view; no
+     * reply refresh can overwrite the remembered folder or display mode.
+     */
+    function activeView(snapshot) {
+      if (snapshot === null || typeof snapshot !== 'object' || snapshot.space !== 'reply-files') return snapshot
+      if (snapshot._activeReplyView === true) return snapshot
+      const reply = snapshot.reply ?? closedReplyState()
+      const items = reply.status === 'ready' ? reply.items : []
+      return {
+        ...snapshot,
+        status: reply.status,
+        items,
+        baseItems: items,
+        complete: true,
+        capped: items.length > DISPLAY_LIMIT,
+        directoryTotal: items.length,
+        modeTotal: items.length,
+        matchTotal: items.length,
+        directoryAbs: '',
+        rootName: '',
+        mode: 'files',
+        segments: [],
+        pending: false,
+        ranking: false,
+        refreshing: reply.refreshing === true,
+        showLoading: reply.showLoading === true,
+        error: reply.error,
+        highlight: reply.highlight,
+        _activeReplyView: true,
       }
     }
 
@@ -592,6 +938,11 @@ window.__ModuleLoader__.load({
       let compositionLastProjection = null
       let pendingComposition = null
       let compositionGuardUntil = 0
+      let pendingPick = null
+      let pendingMemory = null
+      let detachedTransition = false
+      let lastWorkspaceHighlight
+      let restoringOpen = false
 
       function emit() {
         for (const listener of listeners) listener()
@@ -600,12 +951,19 @@ window.__ModuleLoader__.load({
         state = { ...state, ...patch }
         emit()
       }
+      function setReply(patch) {
+        state = { ...state, reply: { ...state.reply, ...patch } }
+        emit()
+      }
       function subscribe(listener) {
         listeners.add(listener)
         return () => { listeners.delete(listener) }
       }
       function getSnapshot() {
         return state
+      }
+      function viewState() {
+        return activeView(state)
       }
       function setAnchor(element) {
         anchor = element
@@ -647,6 +1005,51 @@ window.__ModuleLoader__.load({
         } catch {
           return null
         }
+      }
+
+      function readInputState(facadeObject) {
+        if (facadeObject === null || facadeObject === undefined) return null
+        try {
+          const snapshot = facadeObject.state?.getSnapshot?.()
+          return snapshot !== null && typeof snapshot === 'object' ? snapshot : null
+        } catch {
+          return null
+        }
+      }
+
+      function isFrozenPhase(phase) {
+        return phase === 'adjudicating' || phase === 'submitting' || phase === 'sending'
+      }
+
+      function isCompactSubmission(facadeObject) {
+        const snapshot = readInputState(facadeObject)
+        if (snapshot === null || snapshot.phase !== 'submitting' || snapshot.claim === null
+          || typeof snapshot.claim !== 'object') return false
+        if (snapshot.claim.name === 'compact') return true
+        return typeof snapshot.claim.token === 'string'
+          && snapshot.claim.token.trimStart().replace(/^\//u, '').trim() === 'compact'
+      }
+
+      function canEditDraft(facadeObject) {
+        const snapshot = readInputState(facadeObject)
+        if (snapshot === null || typeof snapshot.phase !== 'string' || isFrozenPhase(snapshot.phase)) return false
+        try {
+          if (typeof facadeObject.canInsertReferences === 'function'
+            && facadeObject.canInsertReferences() !== true) return false
+        } catch {
+          return false
+        }
+        return true
+      }
+
+      function insertionCaret(facadeObject, projection) {
+        if (projection !== null && typeof projection.caret === 'number') return projection.caret
+        try {
+          const span = facadeObject.caretSpan?.()
+          if (span !== null && span !== undefined && typeof span.end === 'number') return span.end
+        } catch {}
+        if (projection !== null && typeof projection.detectText === 'string') return projection.detectText.length
+        return null
       }
 
       function clientCwd() {
@@ -700,9 +1103,46 @@ window.__ModuleLoader__.load({
         return element.closest?.('[contenteditable="true"], textarea') !== null
       }
 
+      /**
+       * `/compact` freezes the real editor while the command runs. DSH may
+       * leave keydown on the now-read-only input or let focus fall to body;
+       * accept those two paths, but never another form control in the card.
+       */
+      function passiveComposerTarget(target) {
+        const card = composerCard()
+        if (card === null) return false
+        let element = target ?? null
+        if (element !== null && element.nodeType !== 1) element = element.parentElement ?? null
+        let active = null
+        try { active = document.activeElement ?? null } catch {}
+        if (element !== null && typeof card.contains === 'function' && card.contains(element)) {
+          if (typeof element.closest === 'function') {
+            const input = element.closest('[data-composer-input]')
+            if (input !== null && input !== undefined && card.contains(input)) return true
+            if (element.closest('button, a, input, textarea, select, [role="button"]') !== null) return false
+          }
+          return false
+        }
+        const doc = document
+        const body = doc.body ?? null
+        const root = doc.documentElement ?? null
+        if (active !== null) {
+          if (active === element) return element === body || element === root
+          if (typeof card.contains === 'function' && card.contains(active)) {
+            const input = typeof active.closest === 'function' ? active.closest('[data-composer-input]') : null
+            return input !== null && input !== undefined && card.contains(input)
+          }
+          if (active !== body && active !== root) return false
+          return element === null || element === active
+        }
+        return element === null || element === body || element === root
+          || element.nodeName === 'BODY' || element.nodeName === 'HTML'
+      }
+
       function eventBelongsToPicker(target) {
         if (menu !== null && target !== null && target !== undefined && menu.contains(target)) return true
-        return editableInCard(target)
+        if (editableInCard(target)) return true
+        return state.detached && passiveComposerTarget(target)
       }
 
       function cancelNetwork() {
@@ -729,6 +1169,109 @@ window.__ModuleLoader__.load({
 
       function rememberVisited(segments, directoryAbs) {
         if (typeof directoryAbs === 'string' && directoryAbs !== '') visitedDirs[segments.length] = directoryAbs
+      }
+
+      function directoryMemoryKey() {
+        return `${DIRECTORY_MEMORY_PREFIX}${sessionId}`
+      }
+
+      function currentWorkspaceRoot() {
+        const cwd = clientCwd()
+        return typeof cwd === 'string' && cwd !== '' ? cwd : undefined
+      }
+
+      /** Browser persistence is best effort; selection never depends on it. */
+      function readStoredDirectoryMemory() {
+        let raw
+        try {
+          raw = window.localStorage?.getItem(directoryMemoryKey())
+        } catch {
+          return null
+        }
+        if (typeof raw !== 'string' || raw === '') return null
+        try {
+          return normalizeDirectoryMemory(JSON.parse(raw), sessionId)
+        } catch {
+          return null
+        }
+      }
+
+      function writeStoredDirectoryMemory(candidate) {
+        if (candidate === null) return
+        const root = currentWorkspaceRoot()
+        if (typeof root !== 'string' || root === '' || !samePath(root, candidate.workspaceRoot)) return
+        const record = normalizeDirectoryMemory({
+          version: DIRECTORY_MEMORY_VERSION,
+          sessionId,
+          workspaceRoot: candidate.workspaceRoot,
+          directoryAbs: candidate.directoryAbs,
+          segments: candidate.segments,
+        }, sessionId)
+        if (record === null) return
+        try {
+          window.localStorage?.setItem(directoryMemoryKey(), JSON.stringify(record))
+        } catch {
+          // Quota, privacy mode, and disabled storage must not affect picking.
+        }
+      }
+
+      function forgetStoredDirectoryMemory() {
+        try {
+          window.localStorage?.removeItem(directoryMemoryKey())
+        } catch {
+          // A failed removal is harmless: the next open still validates the root.
+        }
+      }
+
+      function directoryMemoryCandidate(item) {
+        const root = currentWorkspaceRoot()
+        if (typeof root !== 'string' || root === '') return null
+        if (state.space === 'workspace') {
+          if (state.status !== 'ready' || typeof state.directoryAbs !== 'string' || state.directoryAbs === ''
+            || !Array.isArray(state.segments)) return null
+          return {
+            workspaceRoot: root,
+            directoryAbs: state.directoryAbs,
+            segments: [...state.segments],
+          }
+        }
+        if (state.space !== 'reply-files' || item?.kind !== 'file') return null
+        const parent = parentLocalDirectory(item.absolute)
+        if (parent === null) return null
+        const segments = folderSegmentsInRoot(root, parent)
+        if (segments === null) return null
+        return { workspaceRoot: root, directoryAbs: parent, segments }
+      }
+
+      /**
+       * Every fresh open comes through here. The remembered directory is read
+       * on each open, never cached, and only restored when the workspace root
+       * can be confirmed to match the stored record.
+       */
+      function beginWorkspaceOpen(query) {
+        restoringOpen = false
+        let record = readStoredDirectoryMemory()
+        const root = currentWorkspaceRoot()
+        if (record !== null) {
+          if (typeof root !== 'string' || root === '') {
+            record = null
+          } else if (!samePath(record.workspaceRoot, root)) {
+            forgetStoredDirectoryMemory()
+            record = null
+          }
+        }
+        if (record === null || record.segments.length === 0) {
+          void loadFresh([], query, {})
+          return
+        }
+        restoringOpen = true
+        visitedDirs = []
+        for (let depth = 1; depth <= record.segments.length; depth += 1) {
+          const directory = localPathAtDepth(root, record.segments, depth)
+          if (directory !== null) visitedDirs[depth] = directory
+        }
+        visitedDirs[record.segments.length] = record.directoryAbs
+        void loadFresh(record.segments, query, { skipCache: true, memoryRestore: true })
       }
 
       function projectionSnapshot(projection) {
@@ -760,6 +1303,7 @@ window.__ModuleLoader__.load({
         visitedDirs = []
         restoreFocus = null
         pendingComposition = null
+        lastWorkspaceHighlight = undefined
         state = {
           ...closedState(),
           open: true,
@@ -768,12 +1312,15 @@ window.__ModuleLoader__.load({
           status: 'loading',
         }
         emit()
-        void loadFresh([], token.query, {})
+        beginWorkspaceOpen(token.query)
         return true
       }
 
       function close() {
         pendingAmp = false
+        pendingPick = null
+        pendingMemory = null
+        restoringOpen = false
         if (pendingAmpTimer !== null) {
           clearTimeout(pendingAmpTimer)
           pendingAmpTimer = null
@@ -781,6 +1328,7 @@ window.__ModuleLoader__.load({
         cancelNetwork()
         visitedDirs = []
         restoreFocus = null
+        lastWorkspaceHighlight = undefined
         pendingComposition = null
         if (state.open) {
           state = closedState()
@@ -813,6 +1361,134 @@ window.__ModuleLoader__.load({
         return normalizeListing(payload)
       }
 
+      async function requestReplyListing(signal) {
+        const response = await fetch(new URL(REPLY_ROUTE, document.baseURI), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
+          signal,
+        })
+        let payload
+        try {
+          payload = await response.json()
+        } catch {
+          throw Object.assign(new Error('invalid server response'), { code: 'READ_FAILED' })
+        }
+        if (!response.ok || payload?.ok !== true) {
+          throw Object.assign(new Error(payload?.error?.message ?? 'reply listing failed'), {
+            code: payload?.error?.code ?? 'READ_FAILED',
+          })
+        }
+        return normalizeReplyListing(payload)
+      }
+
+      /**
+       * Read every reply-file candidate from the Host. Initial entry clears
+       * the old list; a live refresh keeps the current rows until the fresh
+       * snapshot arrives and then follows the highlighted file by identity.
+       */
+      async function loadReplies(options = {}) {
+        if (!state.open || state.space !== 'reply-files') return
+        cancelNetwork()
+        const my = seq
+        const controller = new AbortController()
+        abort = controller
+        const keep = options.preserveHighlight === true && state.reply.status === 'ready'
+        const previous = keep
+          ? visibleFor(activeView(state))[state.reply.highlight]?.absolute
+          : undefined
+        const queryAtStart = state.query
+        if (keep) {
+          state = { ...state, notice: null, reply: { ...state.reply, refreshing: true, error: null } }
+          emit()
+        } else {
+          state = { ...state, notice: null, reply: { ...closedReplyState(), status: 'loading' } }
+          emit()
+          loadTimer = setTimeout(() => {
+            if (my === seq && state.open && state.space === 'reply-files' && state.reply.status === 'loading') {
+              state = { ...state, reply: { ...state.reply, showLoading: true } }
+              emit()
+            }
+          }, LOAD_DELAY_MS)
+        }
+        try {
+          const listing = await requestReplyListing(controller.signal)
+          if (my !== seq || !state.open || state.space !== 'reply-files' || disposed) return
+          let highlight = 0
+          if (keep && previous !== undefined && state.query === queryAtStart) {
+            const visible = rankReplyEntries(listing.items, state.query, DISPLAY_LIMIT).items
+            const index = indexOfPath(visible, previous)
+            if (index >= 0) highlight = index
+          }
+          state = {
+            ...state,
+            reply: {
+              ...closedReplyState(),
+              status: 'ready',
+              items: listing.items,
+              rootPath: listing.rootPath,
+              total: listing.total,
+              highlight,
+            },
+          }
+          emit()
+        } catch (error) {
+          if (my !== seq || !state.open || state.space !== 'reply-files'
+            || disposed || error?.name === 'AbortError') return
+          state = {
+            ...state,
+            reply: {
+              ...closedReplyState(),
+              status: 'error',
+              error: error?.code ?? 'READ_FAILED',
+            },
+          }
+          emit()
+        } finally {
+          if (my === seq && loadTimer !== null) {
+            clearTimeout(loadTimer)
+            loadTimer = null
+          }
+        }
+      }
+
+      function toggleSpace() {
+        if (!state.open || state.pendingPick !== null) return
+        if (state.space === 'workspace') {
+          lastWorkspaceHighlight = state.status === 'ready' ? highlightedAbsolute(state) : undefined
+          cancelNetwork()
+          state = {
+            ...state,
+            space: 'reply-files',
+            notice: null,
+            reply: { ...closedReplyState(), status: 'loading' },
+          }
+          emit()
+          void loadReplies({})
+          return
+        }
+        cancelNetwork()
+        const target = lastWorkspaceHighlight
+        const restore = target === undefined ? null : { absolute: target, depth: state.segments.length }
+        state = { ...state, space: 'workspace', notice: null, reply: closedReplyState() }
+        restoreFocus = restore
+        if (state.status === 'ready') {
+          state = { ...state, highlight: Math.max(0, indexOfPath(visibleFor(state), target)) }
+          if (state.complete !== false) restoreFocus = null
+          emit()
+          // A truncated Host-ranked page cannot be re-ranked locally after a
+          // shared keyword changed while the workspace was parked.
+          if (state.complete === false) {
+            void loadFresh(state.segments, state.query, restore === null ? { memoryRestore: restoringOpen } : { restore })
+          }
+        } else {
+          emit()
+          void loadFresh(state.segments, state.query, restore === null
+            ? { memoryRestore: restoringOpen }
+            : { restore, memoryRestore: restoringOpen })
+        }
+      }
+
       function cacheValue(listing) {
         return {
           mode: listing.mode,
@@ -832,7 +1508,7 @@ window.__ModuleLoader__.load({
        * then always refresh from disk. Only the newest request may publish.
        */
       async function loadFresh(segments, query, options = {}) {
-        if (!state.open) return
+        if (!state.open || state.space !== 'workspace') return
         cancelNetwork()
         const my = seq
         const controller = new AbortController()
@@ -840,6 +1516,8 @@ window.__ModuleLoader__.load({
         const mode = state.mode
         const key = cacheKey(sessionId, segments, mode)
         const cached = cacheGet(key)
+        const memoryRestore = options.memoryRestore === true
+        const skipCache = options.skipCache === true || (memoryRestore && restoringOpen === true)
         const restore = options.restore ?? null
         const keepCurrent = options.keepCurrent !== false
         const previous = options.preservePath === true && state.status === 'ready' && state.mode === mode
@@ -857,7 +1535,7 @@ window.__ModuleLoader__.load({
         }
         // A truncated page is only reusable as the unranked base of its own
         // mode; it is never evidence about a keyword or a different mode.
-        if (cached !== undefined && cached.mode === mode && (cached.complete || query === '')) {
+        if (!skipCache && cached !== undefined && cached.mode === mode && (cached.complete || query === '')) {
           const cachedItems = cached.items
           let next = {
             ...state,
@@ -911,7 +1589,7 @@ window.__ModuleLoader__.load({
         }
         try {
           const listing = await requestListing({ segments, query, refresh: true, signal: controller.signal, mode })
-          if (my !== seq || !state.open || disposed || state.mode !== mode) return
+          if (my !== seq || !state.open || state.space !== 'workspace' || disposed || state.mode !== mode) return
           const cwd = clientCwd()
           if (cwd !== undefined && listing.rootPath !== '' && !samePath(listing.rootPath, cwd)) {
             syncCwd()
@@ -926,7 +1604,7 @@ window.__ModuleLoader__.load({
           // Typing while a truncated page is loading needs another Host-side
           // ranking; an old page must never become selectable under a new query.
           if (!listing.complete && currentQuery !== query) {
-            void loadFresh(segments, currentQuery, {})
+            void loadFresh(segments, currentQuery, { memoryRestore })
             return
           }
           if (listing.complete || query === '') cacheSet(key, cacheValue(listing))
@@ -954,9 +1632,16 @@ window.__ModuleLoader__.load({
           next.highlight = focusIndex(next)
           state = next
           if (restore !== null && restoreFocus === restore) restoreFocus = null
+          if (memoryRestore) restoringOpen = false
           emit()
         } catch (error) {
-          if (my !== seq || !state.open || disposed || error?.name === 'AbortError') return
+          if (my !== seq || !state.open || state.space !== 'workspace' || disposed || error?.name === 'AbortError') return
+          if (memoryRestore) {
+            restoringOpen = false
+            visitedDirs = []
+            void loadFresh([], state.query, { skipCache: true })
+            return
+          }
           if (restore !== null && restoreFocus === restore) restoreFocus = null
           set({
             status: 'error',
@@ -986,7 +1671,7 @@ window.__ModuleLoader__.load({
        * Query changes therefore ask the Host to rank the full snapshot.
        */
       async function loadRanking(query) {
-        if (!state.open || state.complete) return
+        if (!state.open || state.space !== 'workspace' || state.complete) return
         const mode = state.mode
         if (query === '') {
           cancelNetwork()
@@ -1012,7 +1697,7 @@ window.__ModuleLoader__.load({
         emit()
         try {
           const listing = await requestListing({ segments: state.segments, query, refresh, signal: controller.signal, mode })
-          if (my !== seq || !state.open || disposed || state.mode !== mode) return
+          if (my !== seq || !state.open || state.space !== 'workspace' || disposed || state.mode !== mode) return
           const cwd = clientCwd()
           if (cwd !== undefined && listing.rootPath !== '' && !samePath(listing.rootPath, cwd)) {
             syncCwd()
@@ -1043,7 +1728,7 @@ window.__ModuleLoader__.load({
           }
           emit()
         } catch (error) {
-          if (my !== seq || !state.open || disposed || error?.name === 'AbortError') return
+          if (my !== seq || !state.open || state.space !== 'workspace' || disposed || error?.name === 'AbortError') return
           set({
             status: 'error',
             error: error?.code ?? 'READ_FAILED',
@@ -1064,21 +1749,39 @@ window.__ModuleLoader__.load({
       function updateQuery(query) {
         if (query === state.query) return
         restoreFocus = null
+        if (state.space === 'reply-files') {
+          state = {
+            ...state,
+            query,
+            notice: null,
+            reply: { ...state.reply, highlight: 0 },
+          }
+          emit()
+          return
+        }
         if (state.status === 'loading') {
-          set({ query, highlight: 0 })
+          set({ query, highlight: 0, notice: null })
           return
         }
         if (state.status !== 'ready') {
-          set({ query, highlight: 0 })
+          set({ query, highlight: 0, notice: null })
           return
         }
         if (state.complete) {
-          set({ query, highlight: 0 })
+          set({ query, highlight: 0, notice: null })
           return
         }
         if (query === '') {
           cancelNetwork()
-          state = { ...state, query: '', items: state.baseItems, matchTotal: state.modeTotal, highlight: 0, ranking: false }
+          state = {
+            ...state,
+            query: '',
+            items: state.baseItems,
+            matchTotal: state.modeTotal,
+            highlight: 0,
+            ranking: false,
+            notice: null,
+          }
           emit()
           void loadFresh(state.segments, '', { preservePath: true })
           return
@@ -1087,14 +1790,14 @@ window.__ModuleLoader__.load({
       }
 
       function cycleMode() {
-        if (!state.open) return
+        if (!state.open || state.pendingPick !== null || state.space !== 'workspace') return
         restoreFocus = null
         state = { ...state, mode: nextMode(state.mode), highlight: 0 }
-        void loadFresh(state.segments, state.query, { keepCurrent: false })
+        void loadFresh(state.segments, state.query, { keepCurrent: false, memoryRestore: restoringOpen })
       }
 
       function syncTokenNow() {
-        if (!state.open || internalEdit || disposed || compositionActive) return
+        if (!state.open || state.detached || internalEdit || disposed || compositionActive) return
         const facadeObject = facade()
         const projection = readProjection(facadeObject)
         if (projection === null) {
@@ -1142,6 +1845,7 @@ window.__ModuleLoader__.load({
       }
 
       function scheduleSync() {
+        if (state.open && state.detached) return
         if (syncTimer !== null) clearTimeout(syncTimer)
         syncTimer = setTimeout(() => {
           syncTimer = null
@@ -1154,10 +1858,93 @@ window.__ModuleLoader__.load({
         }, 0)
       }
 
+      function commitDetachedTrigger(facadeObject) {
+        if (!state.open || !state.detached || pendingPick !== null) return false
+        if (!canEditDraft(facadeObject)) return false
+        const projection = readProjection(facadeObject)
+        const snapshot = readInputState(facadeObject)
+        const caret = insertionCaret(facadeObject, projection)
+        if (projection === null || snapshot === null || caret === null) return false
+        // A trigger only belongs at the start of the draft or after whitespace.
+        if (caret > 0 && !/\s/u.test(projection.detectText[caret - 1])) return false
+        const text = `&${state.query}`
+        const span = { start: caret, end: caret, draftRev: snapshot.draftRev }
+        detachedTransition = true
+        internalEdit = true
+        let inserted = false
+        try {
+          inserted = typeof inputActions?.insertText === 'function'
+            ? inputActions.insertText(text, span) === true
+            : facadeObject.insertText?.(text, span) === true
+          if (inserted) {
+            state = { ...state, detached: false, tokenStart: caret, notice: null }
+            emit()
+          }
+          return inserted
+        } catch {
+          return false
+        } finally {
+          internalEdit = false
+          detachedTransition = false
+        }
+      }
+
+      function failDetachedInsert(message = 'notice.insertFailed') {
+        pendingPick = null
+        pendingMemory = null
+        state = { ...state, pendingPick: null, notice: message }
+        emit()
+      }
+
+      function flushDetachedPick(facadeObject) {
+        if (pendingPick === null || !canEditDraft(facadeObject)) return false
+        const projection = readProjection(facadeObject)
+        const snapshot = readInputState(facadeObject)
+        const caret = insertionCaret(facadeObject, projection)
+        if (projection === null || snapshot === null || caret === null
+          || typeof facadeObject.insertReference !== 'function') {
+          failDetachedInsert()
+          return false
+        }
+        const reference = pendingPick
+        const memory = pendingMemory
+        const span = { start: caret, end: caret, draftRev: snapshot.draftRev }
+        detachedTransition = true
+        internalEdit = true
+        let inserted = false
+        try {
+          inserted = facadeObject.insertReference(reference, span) === true
+        } catch {
+          inserted = false
+        } finally {
+          internalEdit = false
+          detachedTransition = false
+        }
+        if (!inserted) {
+          failDetachedInsert()
+          return false
+        }
+        pendingPick = null
+        pendingMemory = null
+        writeStoredDirectoryMemory(memory)
+        close()
+        return true
+      }
+
       function handleFacadeUpdate() {
         if (!mounted || disposed) return
         const facadeObject = facade()
         if (facadeObject === undefined) return
+        if (detachedTransition) return
+        if (state.open && state.detached) {
+          if (!canEditDraft(facadeObject)) return
+          if (pendingPick !== null) {
+            flushDetachedPick(facadeObject)
+            return
+          }
+          commitDetachedTrigger(facadeObject)
+          return
+        }
         const projection = readProjection(facadeObject)
         if (projection === null) return
         if (compositionActive) {
@@ -1190,15 +1977,22 @@ window.__ModuleLoader__.load({
       }
 
       function currentVisible() {
-        return visibleFor(state)
+        return visibleFor(viewState())
       }
 
       function moveHighlight(delta) {
         const items = currentVisible()
         if (items.length === 0) return
         restoreFocus = null
-        const current = Math.min(Math.max(state.highlight, 0), items.length - 1)
-        set({ highlight: (current + delta + items.length) % items.length })
+        const active = viewState()
+        const current = Math.min(Math.max(active.highlight, 0), items.length - 1)
+        const next = (current + delta + items.length) % items.length
+        if (state.space === 'reply-files') {
+          state = { ...state, reply: { ...state.reply, highlight: next } }
+          emit()
+        } else {
+          set({ highlight: next })
+        }
       }
 
       function replaceActiveToken(text) {
@@ -1220,21 +2014,24 @@ window.__ModuleLoader__.load({
       }
 
       function goTo(nextSegments) {
-        if (!state.open) return
+        if (!state.open || state.pendingPick !== null || state.space !== 'workspace') return
+        restoringOpen = false
         const destinationDepth = nextSegments.length
         const upward = destinationDepth < state.segments.length
           && nextSegments.every((segment, index) => segment === state.segments[index])
-        internalEdit = true
-        let ok = false
-        try {
-          ok = replaceActiveToken('&')
-        } finally {
-          internalEdit = false
-        }
-        if (!ok) {
-          syncTokenNow()
-          if (state.open) close()
-          return
+        if (!state.detached) {
+          internalEdit = true
+          let ok = false
+          try {
+            ok = replaceActiveToken('&')
+          } finally {
+            internalEdit = false
+          }
+          if (!ok) {
+            syncTokenNow()
+            if (state.open) close()
+            return
+          }
         }
         const focus = upward ? upwardFocus(visitedDirs, destinationDepth) : null
         const restore = focus === null ? null : { absolute: focus, depth: destinationDepth }
@@ -1245,7 +2042,8 @@ window.__ModuleLoader__.load({
       }
 
       function drillAt(index) {
-        if (!state.open || state.status !== 'ready' || state.ranking) return
+        if (!state.open || state.space !== 'workspace' || state.status !== 'ready'
+          || state.ranking || state.pendingPick !== null) return
         const items = currentVisible()
         const item = items[index]
         if (item === undefined || item.drillable !== true) return
@@ -1258,7 +2056,11 @@ window.__ModuleLoader__.load({
       }
 
       function back() {
-        if (!state.open) return
+        if (!state.open || state.pendingPick !== null) return
+        if (state.space === 'reply-files') {
+          close()
+          return
+        }
         if (state.segments.length === 0) {
           close()
           return
@@ -1267,15 +2069,32 @@ window.__ModuleLoader__.load({
       }
 
       function goToDepth(depth) {
-        if (!state.open || depth < 0 || depth > state.segments.length) return
+        if (!state.open || state.space !== 'workspace' || state.pendingPick !== null
+          || depth < 0 || depth > state.segments.length) return
         if (depth === state.segments.length) return
         goTo(state.segments.slice(0, depth))
       }
 
       function pickAt(index) {
-        if (!state.open || state.status !== 'ready' || state.ranking) return
+        const activeState = viewState()
+        if (!state.open || activeState.status !== 'ready' || activeState.ranking
+          || state.pendingPick !== null) return
         const item = currentVisible()[index]
         if (item === undefined) return
+        const reference = referenceFor(item)
+        if (reference === null) return
+        const memory = directoryMemoryCandidate(item)
+        if (state.detached) {
+          pendingPick = reference
+          pendingMemory = memory
+          state = { ...state, pendingPick: reference.label, notice: null }
+          emit()
+          // If compaction ended without a subscription beat, complete the
+          // staged pick immediately instead of leaving it waiting forever.
+          const facadeObject = facade()
+          if (facadeObject !== undefined && canEditDraft(facadeObject)) flushDetachedPick(facadeObject)
+          return
+        }
         const facadeObject = facade()
         if (facadeObject === undefined) {
           close()
@@ -1291,15 +2110,6 @@ window.__ModuleLoader__.load({
           close()
           return
         }
-        const mention = formatMention(item.absolute, item.kind)
-        if (mention === null) return
-        const reference = {
-          source: 'reference',
-          ref: mention,
-          label: item.kind === 'directory' ? `${item.name}/` : item.name,
-          appearance: item.kind === 'directory' ? 'folder' : 'file',
-          clipboardText: mention,
-        }
         let inserted = false
         internalEdit = true
         try {
@@ -1314,20 +2124,30 @@ window.__ModuleLoader__.load({
         } finally {
           internalEdit = false
         }
-        if (inserted) close()
-        else scheduleSync()
+        if (inserted) {
+          writeStoredDirectoryMemory(memory)
+          close()
+        } else {
+          scheduleSync()
+        }
       }
 
       function pickHighlighted() {
-        pickAt(state.highlight)
+        pickAt(viewState().highlight)
       }
 
       function hoverAt(index) {
-        if (!state.open || state.status !== 'ready') return
+        if (!state.open || viewState().status !== 'ready' || state.pendingPick !== null) return
         const items = currentVisible()
-        if (index < 0 || index >= items.length || index === state.highlight) return
+        const active = viewState()
+        if (index < 0 || index >= items.length || index === active.highlight) return
         restoreFocus = null
-        set({ highlight: index })
+        if (state.space === 'reply-files') {
+          state = { ...state, reply: { ...state.reply, highlight: index } }
+          emit()
+        } else {
+          set({ highlight: index })
+        }
       }
 
       function syncCwd() {
@@ -1341,14 +2161,34 @@ window.__ModuleLoader__.load({
         const previous = lastCwd
         lastCwd = cwd
         clearSessionCache(sessionId)
+        if (typeof previous === 'string' && previous !== '' && typeof cwd === 'string' && cwd !== ''
+          && !samePath(previous, cwd)) {
+          forgetStoredDirectoryMemory()
+          restoringOpen = false
+        }
         if (state.open) close()
         else if (previous !== undefined && cwd !== undefined) {
           // Cache was cleared above; no visible state depends on it while closed.
         }
       }
 
+      function onSessionWindowChange() {
+        if (disposed || !state.open || state.space !== 'reply-files') return
+        try {
+          const binding = service('sessions')?.binding?.(sessionId)
+          if (!hasEligibleTurnEnd(binding?.eventSource?.getSnapshot?.())) return
+        } catch {
+          return
+        }
+        void loadReplies({ preserveHighlight: state.reply.status === 'ready' })
+      }
+
       function onCompositionStart(event) {
         if (disposed || event === null || !editableInCard(event.target)) return
+        // A detached menu can still be open in the tiny window after the
+        // editor became editable but its trigger could not be reattached.
+        // Let the real IME own the interaction instead of filtering stale text.
+        if (state.open && state.detached) close()
         pendingAmp = false
         if (pendingAmpTimer !== null) {
           clearTimeout(pendingAmpTimer)
@@ -1396,7 +2236,30 @@ window.__ModuleLoader__.load({
         }
         if (!state.open) {
           if (event.key !== '&' || event.ctrlKey || event.altKey || event.metaKey) return
-          if (!editableInCard(event.target)) return
+          if (!editableInCard(event.target)) {
+            if (!isCompactSubmission(facadeObject) || !passiveComposerTarget(event.target)) return
+            stopConsume(event)
+            dismissNative()
+            pendingAmp = false
+            if (pendingAmpTimer !== null) {
+              clearTimeout(pendingAmpTimer)
+              pendingAmpTimer = null
+            }
+            visitedDirs = []
+            restoreFocus = null
+            pendingPick = null
+            pendingMemory = null
+            state = {
+              ...closedState(),
+              open: true,
+              detached: true,
+              query: '',
+              status: 'loading',
+            }
+            emit()
+            beginWorkspaceOpen('')
+            return
+          }
           // Esc / root-Left may leave a lone literal "&" behind. A fresh "&"
           // press on that token reopens the picker instead of dead-ending as
           // "&&". Without an intervening dismissal, && still stays literal.
@@ -1416,7 +2279,7 @@ window.__ModuleLoader__.load({
               status: 'loading',
             }
             emit()
-            void loadFresh([], '', {})
+            beginWorkspaceOpen('')
             return
           }
           pendingAmp = true
@@ -1428,21 +2291,54 @@ window.__ModuleLoader__.load({
           return
         }
         if (!eventBelongsToPicker(event.target)) return
+        if (state.pendingPick !== null) {
+          stopConsume(event)
+          if (event.key === 'Escape' && !event.ctrlKey && !event.altKey && !event.metaKey) close()
+          return
+        }
+        if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey
+          && (event.key === 'm' || event.key === 'M')) {
+          stopConsume(event)
+          if (!event.repeat) toggleSpace()
+          return
+        }
         if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
           && (event.key === 'm' || event.key === 'M')) {
           stopConsume(event)
-          if (!event.repeat) cycleMode()
+          if (!event.repeat && state.space === 'workspace') cycleMode()
           return
         }
         if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
           && event.key === 'ArrowLeft') {
           stopConsume(event)
-          goToDepth(0)
+          if (state.space === 'workspace') goToDepth(0)
           return
         }
         if (event.ctrlKey || event.altKey || event.metaKey) {
           scheduleSync()
           return
+        }
+        if (state.detached) {
+          if (event.key === 'Backspace') {
+            stopConsume(event)
+            updateQuery(state.query.slice(0, -1))
+            return
+          }
+          if (event.key === ' ' || event.key === 'Spacebar') {
+            stopConsume(event)
+            close()
+            return
+          }
+          if (event.key.length === 1 && /^[\x21-\x7e]$/u.test(event.key)) {
+            stopConsume(event)
+            updateQuery(state.query + event.key)
+            return
+          }
+          if (event.key === 'Delete' || event.key === 'Home' || event.key === 'End'
+            || event.key === 'PageUp' || event.key === 'PageDown') {
+            stopConsume(event)
+            return
+          }
         }
         switch (keyCommand(event)) {
           case 'up':
@@ -1474,7 +2370,7 @@ window.__ModuleLoader__.load({
             return
           case 'drill':
             stopConsume(event)
-            drillHighlighted()
+            if (state.space === 'workspace') drillHighlighted()
             return
           case 'sync':
             scheduleSync()
@@ -1521,6 +2417,9 @@ window.__ModuleLoader__.load({
           const face = binding?.session?.projections?.faceOf?.('workingDirectory')
           if (face?.subscribe !== undefined) unsubs.push(face.subscribe(syncCwd))
           if (sessions?.list?.subscribe !== undefined) unsubs.push(sessions.list.subscribe(syncCwd))
+          if (binding?.eventSource?.subscribe !== undefined) {
+            unsubs.push(binding.eventSource.subscribe(onSessionWindowChange))
+          }
         } catch {}
         try {
           const native = nativeController()
@@ -1536,6 +2435,9 @@ window.__ModuleLoader__.load({
           disposed = true
           mounted = false
           pendingAmp = false
+          pendingPick = null
+          pendingMemory = null
+          detachedTransition = false
           if (pendingAmpTimer !== null) clearTimeout(pendingAmpTimer)
           if (syncTimer !== null) clearTimeout(syncTimer)
           pendingAmpTimer = null
@@ -1553,6 +2455,7 @@ window.__ModuleLoader__.load({
           }
           visitedDirs = []
           restoreFocus = null
+          lastWorkspaceHighlight = undefined
           state = closedState()
         }
       }
@@ -1568,6 +2471,7 @@ window.__ModuleLoader__.load({
         drillAt,
         goToDepth,
         cycleMode,
+        toggleSpace,
       }
     }
 
@@ -1610,7 +2514,8 @@ window.__ModuleLoader__.load({
       const controllerRef = React.useRef(null)
       if (controllerRef.current === null) controllerRef.current = createPickerController(props.ctx, props)
       const controller = controllerRef.current
-      const state = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
+      const rawState = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
+      const state = activeView(rawState)
       const menuRef = React.useRef(null)
       const viewportRef = React.useRef(null)
       const [maxHeight, setMaxHeight] = React.useState(MAX_HEIGHT)
@@ -1652,7 +2557,7 @@ window.__ModuleLoader__.load({
           window.removeEventListener('resize', fit)
           window.removeEventListener('scroll', fit, true)
         }
-      }, [state.open, state.items, state.query, state.segments, state.status, state.showLoading, state.mode])
+      }, [state.open, state.space, state.items, state.query, state.segments, state.status, state.showLoading, state.mode])
       const updateOverflow = React.useCallback(() => {
         const viewport = viewportRef.current
         setOverflowBelow(viewport !== null && viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight - 1)
@@ -1665,30 +2570,32 @@ window.__ModuleLoader__.load({
         const id = `amp-picker-option-${state.highlight}`
         const element = document.getElementById(id)
         element?.scrollIntoView?.({ block: 'nearest' })
-      }, [state.open, state.highlight, state.items, state.query, state.status, state.ranking, state.mode])
+      }, [state.open, state.space, state.highlight, state.items, state.query, state.status, state.ranking, state.mode])
 
       const stats = listingStats(state)
       const visible = stats.items
+      const waiting = state.pendingPick !== null
+      const replyFiles = state.space === 'reply-files'
       const evidenceReady = state.status === 'ready' && !state.ranking
         && typeof state.query === 'string' && state.query !== ''
       let body = null
       if (state.status === 'loading' || (state.open && state.showLoading && state.status !== 'ready')) {
         if (state.showLoading || state.status === 'loading') {
           body = state.showLoading
-            ? h('div', { role: 'status', 'aria-label': t('aria.loading'), className: 'amp-picker-loading' },
+            ? h('div', { role: 'status', 'aria-label': t(replyFiles ? 'aria.loadingReplies' : 'aria.loading'), className: 'amp-picker-loading' },
               h('div', { className: 'amp-picker-skeleton-row' }, h('span', { className: 'amp-picker-skeleton-bar', style: { width: '32%' } })),
               h('div', { className: 'amp-picker-skeleton-row' }, h('span', { className: 'amp-picker-skeleton-bar', style: { width: '48%' } })))
             : null
         }
       } else if (state.status === 'error') {
-        body = h('div', { role: 'status', className: 'amp-picker-status amp-picker-error' }, t(errorKey(state.error)))
+        body = h('div', { role: 'status', className: 'amp-picker-status amp-picker-error' }, t(errorKey(state.error, replyFiles)))
       } else if (state.status === 'ready' && visible.length === 0) {
         body = h('div', { role: 'status', className: 'amp-picker-status' }, t(emptyKeyFor(state)))
       } else if (visible.length > 0) {
         body = visible.map((item, index) => {
           const active = index === state.highlight
           const directory = item.kind === 'directory'
-          const label = directory ? `${item.name}/` : item.name
+          const label = replyFiles ? item.displayPath : (directory ? `${item.name}/` : item.name)
           const hint = item.symlink ? t('symlink') : undefined
           const view = itemView(state, item, active, stats)
           return h('button', {
@@ -1698,6 +2605,7 @@ window.__ModuleLoader__.load({
             role: 'option',
             tabIndex: -1,
             'aria-selected': active,
+            'aria-disabled': waiting || undefined,
             className: view.className,
             onMouseDown: (event) => {
               event.preventDefault()
@@ -1717,7 +2625,7 @@ window.__ModuleLoader__.load({
               }, part.text)
             })),
           h('span', { className: 'amp-picker-sr' }, label),
-          view.matched ? h('span', { className: 'amp-picker-sr' }, t('aria.matched')) : null,
+          view.matched ? h('span', { className: 'amp-picker-sr' }, t(replyFiles ? 'aria.matchedPath' : 'aria.matched')) : null,
           hint !== undefined ? h('span', { className: 'amp-picker-item-description' }, hint) : null,
           directory && item.drillable === true
             ? h('span', { className: 'amp-picker-trailing' },
@@ -1750,7 +2658,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               className: `amp-picker-crumb${current ? ' amp-picker-crumb-current' : ''}`,
               'aria-current': current ? 'location' : undefined,
-              disabled: current,
+              disabled: current || waiting,
               onMouseDown: (event) => {
                 event.preventDefault()
                 if (!current) controller.goToDepth(depth)
@@ -1761,35 +2669,48 @@ window.__ModuleLoader__.load({
         : null
 
       const activeId = state.status === 'ready' && visible.length > 0 ? `amp-picker-option-${state.highlight}` : undefined
+      const spaceName = t(replyFiles ? 'space.replyFiles' : 'space.workspace')
+      const spaceKey = 'Ctrl+Shift+M'
+      const spaceText = t('space.display', { space: spaceName, key: spaceKey })
+      const spaceLabel = t('space.aria', { space: spaceName, key: spaceKey })
+      const spaceCompact = t('space.compact', { space: spaceName, key: spaceKey })
       const modeName = t(`mode.${state.mode}`)
       const modeKey = 'Ctrl+M'
       const modeText = t('mode.display', { mode: modeName, key: modeKey })
       const modeLabel = t('mode.aria', { mode: modeName, key: modeKey })
       const modeCompact = t('mode.compact', { mode: modeName, key: modeKey })
-      const legendText = t('legend')
-      const listboxLabel = state.mode === 'directories'
-        ? t('aria.listbox.directories')
-        : state.mode === 'files' ? t('aria.listbox.files') : t('aria.listbox')
+      const legendText = waiting ? t('legend.waiting') : t(replyFiles ? 'legend.replyFiles' : 'legend')
+      const listboxLabel = replyFiles
+        ? t('aria.listbox.replyFiles')
+        : (state.mode === 'directories'
+          ? t('aria.listbox.directories')
+          : state.mode === 'files' ? t('aria.listbox.files') : t('aria.listbox'))
       let announcement = ''
       if (state.open) {
-        const modeAnnouncement = t('announce.mode', { mode: modeName })
+        const prefixAnnouncement = replyFiles
+          ? t('announce.space', { space: spaceName })
+          : t('announce.mode', { mode: modeName })
         let detail = ''
-        if (state.ranking) detail = t('announce.ranking')
-        else if (state.status === 'loading' || (state.showLoading && state.status !== 'ready')) detail = t('aria.loading')
-        else if (state.status === 'error') detail = t(errorKey(state.error))
+        if (waiting) detail = t('aria.waitingInsert', { name: state.pendingPick })
+        else if (state.ranking) detail = t('announce.ranking')
+        else if (state.status === 'loading' || (state.showLoading && state.status !== 'ready')) {
+          detail = t(replyFiles ? 'aria.loadingReplies' : 'aria.loading')
+        } else if (state.status === 'error') detail = t(errorKey(state.error, replyFiles))
         else if (state.status === 'ready') {
           if (visible.length === 0) detail = t(emptyKeyFor(state))
           else {
             const current = visible[Math.min(state.highlight, visible.length - 1)]
-            const currentMatched = evidenceReady && matchRanges(current.name, state.query).length > 0
+            const currentMatched = evidenceReady && (replyFiles
+              ? matchPathRanges(current.displayPath, state.query).length > 0
+              : matchRanges(current.name, state.query).length > 0)
             detail = t(currentMatched ? 'announce.itemMatched' : 'announce.item', {
-              name: current.kind === 'directory' ? `${current.name}/` : current.name,
+              name: replyFiles ? current.displayPath : (current.kind === 'directory' ? `${current.name}/` : current.name),
               index: state.highlight + 1,
               total: visible.length,
             })
           }
         }
-        announcement = detail === '' ? modeAnnouncement : `${modeAnnouncement} ${detail}`
+        announcement = detail === '' ? prefixAnnouncement : `${prefixAnnouncement} ${detail}`
       }
       const notice = footerNotice(state)
       const noticeText = notice === null ? null : t(notice.key, notice.params)
@@ -1800,6 +2721,8 @@ window.__ModuleLoader__.load({
           style: { maxHeight },
           role: 'presentation',
           'data-amp-picker-menu': '',
+          'data-space': state.space,
+          'data-waiting': waiting || undefined,
           'data-overflow-below': overflowBelow || undefined,
           onMouseDown: (event) => {
             const target = event.target
@@ -1818,17 +2741,32 @@ window.__ModuleLoader__.load({
           role: 'listbox',
           'aria-label': listboxLabel,
           'aria-activedescendant': activeId,
-          'aria-busy': state.status === 'loading' || state.pending || state.ranking || undefined,
+          'aria-busy': state.status === 'loading' || state.pending || state.ranking || state.refreshing || undefined,
+          'aria-disabled': waiting || undefined,
           onScroll: updateOverflow,
         }, body),
         h('div', {
           className: 'amp-picker-foot',
           role: 'group',
-          'aria-label': [modeLabel, noticeText, legendText].filter(Boolean).join(' '),
+          'aria-label': [spaceLabel, replyFiles ? null : modeLabel, noticeText, legendText].filter(Boolean).join(' '),
         },
           h('button', {
             type: 'button',
             tabIndex: -1,
+            disabled: waiting,
+            className: 'amp-picker-space',
+            title: spaceText,
+            'aria-label': spaceLabel,
+            onMouseDown: (event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              controller.toggleSpace()
+            },
+          }, spaceCompact),
+          replyFiles ? null : h('button', {
+            type: 'button',
+            tabIndex: -1,
+            disabled: waiting,
             className: 'amp-picker-mode',
             title: modeText,
             'aria-label': modeLabel,
@@ -1904,6 +2842,7 @@ window.__ModuleLoader__.load({
   min-height: 0;
   overflow-y: auto;
 }
+.amp-picker-menu[data-waiting] .amp-picker-item { cursor: default; }
 .amp-picker-item {
   position: relative;
   display: flex;
@@ -1959,6 +2898,7 @@ window.__ModuleLoader__.load({
   overflow: hidden;
   white-space: nowrap;
 }
+.amp-picker-menu[data-space="reply-files"] .amp-picker-item-name { flex: 1 1 auto; max-width: 100%; }
 .amp-picker-name-part {
   flex: 0 1 auto;
   min-width: 0;
@@ -2085,7 +3025,8 @@ window.__ModuleLoader__.load({
   padding: 4px 8px 3px;
   border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
-.amp-picker-mode {
+.amp-picker-mode,
+.amp-picker-space {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -2104,7 +3045,8 @@ window.__ModuleLoader__.load({
   white-space: nowrap;
 }
 @media (hover: hover) {
-  .amp-picker-mode:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+  .amp-picker-mode:hover,
+  .amp-picker-space:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 }
 .amp-picker-footer {
   flex: 0 1 auto;
@@ -2165,9 +3107,13 @@ window.__ModuleLoader__.load({
       __test: {
         NS, zh, en, MODES, compareNames, compareEntries, rankEntries, nextMode,
         parseAmpToken, isInsideCode, formatMention, samePath, listingStats,
+        normalizeLocalPath, folderSegmentsInRoot, parentLocalDirectory, localPathAtDepth, normalizeDirectoryMemory,
         indexOfPath, upwardFocus, createPickerController,
-        foldKeyword, matchRanges, nameParts, previewNameParts, itemView, footerNotice,
-        visibleFor, emptyKeyFor, keyCommand, normalizeListing, closedState, NAME_PREVIEW_LIMIT,
+        foldKeyword, matchRanges, foldPathKeyword, matchPathRanges, replyDisplayPath,
+        rankReplyEntries, normalizeReplyListing, hasEligibleTurnEnd,
+        nameParts, previewNameParts, previewReplyPathParts, itemView, footerNotice,
+        visibleFor, emptyKeyFor, keyCommand, normalizeListing, closedState,
+        closedReplyState, activeView, NAME_PREVIEW_LIMIT,
       },
     }
   },

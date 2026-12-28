@@ -355,8 +355,9 @@ test('host route resolves the live session cwd and returns JSON errors', async (
   await touch(path.join(root, 'ok.txt'))
   const { ctx, routes } = fakeContext(root)
   apply(ctx)
-  assert.equal(routes.length, 1)
+  assert.equal(routes.length, 2)
   assert.equal(routes[0].path, ROUTE)
+  assert.equal(routes[1].path, '/api/amp-picker.replies')
   assert.deepEqual(routes[0].methods, ['POST'])
   assert.equal(routes[0].requestBody, 'buffered')
   const ok = await routes[0].fetch(new Request('http://127.0.0.1/api/amp-picker.list', {

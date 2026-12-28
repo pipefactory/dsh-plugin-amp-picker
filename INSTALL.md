@@ -11,7 +11,7 @@
 | 运行时 | 零 npm 运行时依赖、无安装脚本；不声明 `engines.dsh`，不会在安装或启动时额外挡版本 |
 | 包来源 | 公开 npm 包 `@pipefactory/dsh-plugin-amp-picker`（可用 `npm view @pipefactory/dsh-plugin-amp-picker version` 核对） |
 
-插件依赖 DSH 的 `connection.fetch.register`、`sessions`、`workingDirectory`，以及浏览器端 `slots`、`conversation`、`inputTriggers`、`locale` 公开接口。Host 路由为 `POST /api/amp-picker.list`。
+插件依赖 DSH 的 `connection.fetch.register`、`sessions`、`workingDirectory`、`sessionQuery`，以及浏览器端 `slots`、`conversation`、`inputTriggers`、`locale` 公开接口。Host 路由为 `POST /api/amp-picker.list`（工作区目录）和 `POST /api/amp-picker.replies`（当前 Session 最终回复提及且仍存在的本机文件）。
 
 ## 一、从 npm 安装（推荐）
 

@@ -157,7 +157,7 @@ function createHost(options = {}) {
   globalThis.fetch = async (url, init) => {
     const request = JSON.parse(init.body)
     const repliesRoute = String(url).endsWith(t.__test?.REPLY_ROUTE ?? '/api/amp-picker.replies')
-    requests.push({ ...request, route: repliesRoute ? 'replies' : 'list' })
+    requests.push({ ...request, route: repliesRoute ? 'replies' : 'list', signal: init.signal })
     const intercepted = repliesRoute
       ? host.replyIntercept?.(request, requests.length - 1)
       : host.intercept?.(request, requests.length - 1)
@@ -374,6 +374,14 @@ function replyPayload(absolutes, rootPath = ROOT) {
     items: absolutes.map(absolute => ({ absolute, name: absolute.split('\\').pop(), kind: 'file' })),
     total: absolutes.length,
   }
+}
+
+function deferredReply() {
+  let settle
+  const promise = new Promise(resolve => {
+    settle = payload => resolve({ ok: true, json: async () => payload })
+  })
+  return { promise, resolve: settle }
 }
 
 async function switchSpace(env) {
@@ -979,6 +987,7 @@ test('Ctrl+Shift+M switches to reply files, shares the keyword, and restores par
     const listRequests = () => host.requests.filter(request => request.route === 'list').length
     const replyRequests = () => host.requests.filter(request => request.route === 'replies').length
     const listsBefore = listRequests()
+    assert.equal(replyRequests(), 1, 'opening the picker prewarms reply files')
 
     const press = await switchSpace(env)
     assert.equal(press.defaultPrevented, true)
@@ -987,10 +996,11 @@ test('Ctrl+Shift+M switches to reply files, shares the keyword, and restores par
     assert.equal(raw.reply.status, 'ready')
     assert.equal(raw.mode, 'files', 'workspace mode stays parked')
     assert.equal(replyRequests(), 1)
-    assert.equal(typeof host.requests.at(-1).sessionId, 'string')
-    assert.notEqual(host.requests.at(-1).sessionId, '')
-    assert.equal(host.requests.at(-1).route, 'replies')
-    assert.deepEqual(host.requests.at(-1).segments, undefined)
+    const warmRequest = host.requests.find(request => request.route === 'replies')
+    assert.equal(typeof warmRequest.sessionId, 'string')
+    assert.notEqual(warmRequest.sessionId, '')
+    assert.equal(warmRequest.route, 'replies')
+    assert.deepEqual(warmRequest.segments, undefined)
     let active = t.activeView(raw)
     assert.deepEqual(t.visibleFor(active).map(item => item.displayPath), ['A\\a-file.txt', 'D:\\outside\\b.txt'])
     assert.equal(raw.reply.highlight, 0)
@@ -1107,7 +1117,7 @@ test('reply files retain all candidates but show 500 and search the complete set
   }
 })
 
-test('explicit reply errors leave no stale rows and re-entering retries cleanly', async () => {
+test('a failed background validation keeps rows blocked and a later refresh recovers', async () => {
   const host = createHost()
   host.replies = replyPayload([`${ROOT}\\a.txt`])
   const env = createEnvironment(host)
@@ -1128,12 +1138,13 @@ test('explicit reply errors leave no stale rows and re-entering retries cleanly'
     })
     await settle()
     let raw = env.controller.getSnapshot()
-    assert.equal(raw.reply.status, 'error')
+    assert.equal(raw.reply.status, 'ready')
     assert.equal(raw.reply.error, 'READ_FAILED')
-    assert.equal(raw.reply.items.length, 0)
-    assert.equal(visible(env.controller).length, 0, 'a failed refresh must not show old rows as current')
+    assert.equal(raw.reply.selectable, false)
+    assert.equal(raw.reply.items.length, 1)
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['a.txt'])
     let active = t.activeView(raw)
-    assert.equal(t.emptyKeyFor({ ...active, status: 'ready', items: [] }), 'empty.replyFiles')
+    assert.equal(active.selectable, false)
 
     host.replyIntercept = null
     host.replies = replyPayload([`${ROOT}\\b.txt`])
@@ -1144,18 +1155,23 @@ test('explicit reply errors leave no stale rows and re-entering retries cleanly'
     await settle()
     raw = env.controller.getSnapshot()
     assert.equal(raw.reply.status, 'ready')
+    assert.equal(raw.reply.selectable, true)
+    assert.equal(raw.reply.error, null)
     assert.deepEqual(visible(env.controller).map(item => item.name), ['b.txt'])
 
     await switchSpace(env)
     assert.equal(env.controller.getSnapshot().space, 'workspace')
     host.replyIntercept = () => ({ ok: false, status: 500, json: async () => ({ ok: false }) })
     await switchSpace(env)
-    assert.equal(env.controller.getSnapshot().reply.status, 'error')
+    assert.equal(env.controller.getSnapshot().reply.status, 'ready')
+    assert.equal(env.controller.getSnapshot().reply.selectable, false)
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['b.txt'])
     host.replyIntercept = null
     host.replies = replyPayload([`${ROOT}\\c.txt`])
     await switchSpace(env)
     await switchSpace(env)
     assert.equal(env.controller.getSnapshot().reply.status, 'ready')
+    assert.equal(env.controller.getSnapshot().reply.selectable, true)
     assert.deepEqual(visible(env.controller).map(item => item.name), ['c.txt'])
   } finally {
     env.unmount()
@@ -1207,6 +1223,286 @@ test('a completed Turn refreshes reply files and keeps the highlighted file by i
       await settle()
     }
     assert.equal(requests(), 3, 'streaming, failures, replacements, and history prepends do not trigger reads')
+  } finally {
+    env.unmount()
+  }
+})
+
+test('opening prewarms reply files and a completed warm serves the first switch without a new request', async () => {
+  const host = createHost()
+  host.replies = replyPayload([`${ROOT}\\a.txt`])
+  const env = createEnvironment(host)
+  try {
+    await openPicker(env)
+    const replyRequests = () => host.requests.filter(request => request.route === 'replies').length
+    assert.equal(replyRequests(), 1)
+    windowEvents.dispatch('keydown', env.key({ key: 'M', ctrlKey: true, shiftKey: true }))
+    const raw = env.controller.getSnapshot()
+    assert.equal(raw.space, 'reply-files')
+    assert.equal(raw.reply.status, 'ready')
+    assert.equal(raw.reply.selectable, true)
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['a.txt'])
+    assert.equal(replyRequests(), 1, 'the first entry consumes the completed warm')
+    await settle()
+    assert.equal(replyRequests(), 1)
+  } finally {
+    env.unmount()
+  }
+})
+
+test('a pending warm shows loading, while a reopened picker paints cached rows during a failed-to-arrive refresh', async () => {
+  const host = createHost()
+  const first = deferredReply()
+  host.replyIntercept = () => first.promise
+  const env = createEnvironment(host)
+  try {
+    await openPicker(env)
+    windowEvents.dispatch('keydown', env.key({ key: 'M', ctrlKey: true, shiftKey: true }))
+    await settle()
+    let raw = env.controller.getSnapshot()
+    assert.equal(raw.space, 'reply-files')
+    assert.equal(raw.reply.status, 'loading')
+    assert.equal(visible(env.controller).length, 0)
+    first.resolve(replyPayload([`${ROOT}\\a.txt`]))
+    await settle()
+    raw = env.controller.getSnapshot()
+    assert.equal(raw.reply.status, 'ready')
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['a.txt'])
+
+    windowEvents.dispatch('keydown', env.key({ key: 'M', ctrlKey: true, shiftKey: true }))
+    await settle()
+    windowEvents.dispatch('keydown', env.key({ key: 'Escape' }))
+    assert.equal(env.controller.getSnapshot().open, false)
+
+    const second = deferredReply()
+    host.replyIntercept = () => second.promise
+    host.replies = replyPayload([`${ROOT}\\new.txt`, `${ROOT}\\a.txt`])
+    await reopenPicker(env)
+    windowEvents.dispatch('keydown', env.key({ key: 'M', ctrlKey: true, shiftKey: true }))
+    raw = env.controller.getSnapshot()
+    assert.equal(raw.reply.status, 'ready')
+    assert.equal(raw.reply.refreshing, true)
+    assert.equal(raw.reply.selectable, true)
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['a.txt'], 'cached rows paint before the refresh settles')
+    second.resolve(host.replies)
+    await settle()
+    raw = env.controller.getSnapshot()
+    assert.equal(raw.reply.refreshing, false)
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['new.txt', 'a.txt'])
+  } finally {
+    env.unmount()
+  }
+})
+
+test('a failed validation blocks selection and Enter retries instead of inserting', async () => {
+  const host = createHost()
+  host.replies = replyPayload([`${ROOT}\\a.txt`])
+  const env = createEnvironment(host)
+  try {
+    await openPicker(env)
+    await switchSpace(env)
+    assert.equal(env.controller.getSnapshot().reply.selectable, true)
+
+    host.replyIntercept = () => ({
+      ok: false,
+      status: 500,
+      json: async () => ({ ok: false, error: { code: 'READ_FAILED' } }),
+    })
+    env.emitWindow({
+      kind: 'append',
+      entries: [{ type: 'event', event: { type: 'turn/end', data: { turn: 12, reason: { kind: 'completed' } } } }],
+    })
+    await settle()
+    let raw = env.controller.getSnapshot()
+    assert.equal(raw.reply.status, 'ready')
+    assert.equal(raw.reply.selectable, false)
+    assert.equal(raw.reply.error, 'READ_FAILED')
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['a.txt'])
+    env.controller.pickAt(0)
+    assert.equal(env.facade.references.length, 0, 'mouse picking is blocked while stale')
+    assert.equal(env.controller.getSnapshot().open, true)
+
+    const gate = deferredReply()
+    host.replyIntercept = () => gate.promise
+    const retrying = env.key({ key: 'Enter' })
+    windowEvents.dispatch('keydown', retrying)
+    assert.equal(retrying.defaultPrevented, true)
+    await settle()
+    raw = env.controller.getSnapshot()
+    assert.equal(raw.reply.refreshing, true)
+    assert.equal(raw.reply.selectable, false)
+    assert.equal(env.facade.references.length, 0)
+    gate.resolve(replyPayload([`${ROOT}\\a.txt`, `${ROOT}\\b.txt`]))
+    await settle()
+    raw = env.controller.getSnapshot()
+    assert.equal(raw.reply.refreshing, false)
+    assert.equal(raw.reply.selectable, true)
+    assert.equal(raw.reply.error, null)
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['a.txt', 'b.txt'])
+
+    const picking = env.key({ key: 'Enter' })
+    windowEvents.dispatch('keydown', picking)
+    await settle()
+    assert.equal(env.facade.references.length, 1)
+    assert.equal(env.controller.getSnapshot().open, false)
+  } finally {
+    env.unmount()
+  }
+})
+
+test('a failed warm without cache shows a retryable error on entry', async () => {
+  const host = createHost()
+  host.replyIntercept = () => ({
+    ok: false,
+    status: 500,
+    json: async () => ({ ok: false, error: { code: 'READ_FAILED' } }),
+  })
+  const env = createEnvironment(host)
+  try {
+    await openPicker(env)
+    await switchSpace(env)
+    let raw = env.controller.getSnapshot()
+    assert.equal(raw.reply.status, 'error')
+    assert.equal(raw.reply.selectable, false)
+    assert.deepEqual(visible(env.controller), [])
+    assert.equal(host.requests.filter(request => request.route === 'replies').length, 2,
+      'the entry retries after a failed warm')
+
+    const gate = deferredReply()
+    host.replyIntercept = () => gate.promise
+    windowEvents.dispatch('keydown', env.key({ key: 'Enter' }))
+    await settle()
+    raw = env.controller.getSnapshot()
+    assert.equal(raw.reply.status, 'loading')
+    assert.equal(raw.reply.selectable, false)
+    assert.equal(host.requests.filter(request => request.route === 'replies').length, 3)
+    gate.resolve(replyPayload([`${ROOT}\\a.txt`]))
+    await settle()
+    raw = env.controller.getSnapshot()
+    assert.equal(raw.reply.status, 'ready')
+    assert.equal(raw.reply.selectable, true)
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['a.txt'])
+  } finally {
+    env.unmount()
+  }
+})
+
+test('a refresh keeps the highlighted file even when the query changed and rows were inserted', async () => {
+  const host = createHost()
+  host.replies = replyPayload([`${ROOT}\\a.txt`, `${ROOT}\\b.txt`, `${ROOT}\\c.txt`])
+  const env = createEnvironment(host)
+  try {
+    await openPicker(env)
+    await switchSpace(env)
+    windowEvents.dispatch('keydown', env.key({ key: 'ArrowDown' }))
+    assert.equal(visible(env.controller)[env.controller.getSnapshot().reply.highlight].name, 'b.txt')
+    await typeQuery(env, 'b')
+    assert.equal(visible(env.controller)[env.controller.getSnapshot().reply.highlight].name, 'b.txt')
+
+    host.replies = replyPayload([`${ROOT}\\B-new.txt`, `${ROOT}\\b.txt`])
+    env.emitWindow({
+      kind: 'append',
+      entries: [{ type: 'event', event: { type: 'turn/end', data: { turn: 13, reason: { kind: 'completed' } } } }],
+    })
+    await settle()
+    let raw = env.controller.getSnapshot()
+    assert.equal(raw.query, 'b')
+    assert.equal(visible(env.controller)[raw.reply.highlight].name, 'b.txt')
+    assert.equal(raw.reply.highlight, 1)
+
+    host.replies = replyPayload([`${ROOT}\\B-new.txt`])
+    env.emitWindow({
+      kind: 'append',
+      entries: [{ type: 'event', event: { type: 'turn/end', data: { turn: 14, reason: { kind: 'completed' } } } }],
+    })
+    await settle()
+    raw = env.controller.getSnapshot()
+    assert.equal(raw.reply.highlight, 0, 'a vanished file falls back to the first visible row')
+  } finally {
+    env.unmount()
+  }
+})
+
+test('switching back to workspace lets an in-flight reply validation finish into the page cache', async () => {
+  const host = createHost()
+  host.replies = replyPayload([`${ROOT}\\a.txt`])
+  const env = createEnvironment(host)
+  try {
+    await openPicker(env)
+    await switchSpace(env)
+    windowEvents.dispatch('keydown', env.key({ key: 'M', ctrlKey: true, shiftKey: true }))
+    await settle()
+    assert.equal(env.controller.getSnapshot().space, 'workspace')
+
+    const gate = deferredReply()
+    host.replyIntercept = () => gate.promise
+    windowEvents.dispatch('keydown', env.key({ key: 'M', ctrlKey: true, shiftKey: true }))
+    const secondRequest = host.requests.filter(request => request.route === 'replies').at(-1)
+    windowEvents.dispatch('keydown', env.key({ key: 'M', ctrlKey: true, shiftKey: true }))
+    await settle()
+    assert.equal(secondRequest.signal.aborted, false, 'leaving reply files does not cancel its validation')
+    gate.resolve(replyPayload([`${ROOT}\\new.txt`, `${ROOT}\\a.txt`]))
+    await settle()
+
+    const third = deferredReply()
+    host.replyIntercept = () => third.promise
+    host.replies = replyPayload([`${ROOT}\\new.txt`, `${ROOT}\\a.txt`])
+    windowEvents.dispatch('keydown', env.key({ key: 'M', ctrlKey: true, shiftKey: true }))
+    const raw = env.controller.getSnapshot()
+    assert.equal(raw.reply.refreshing, true)
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['new.txt', 'a.txt'])
+    third.resolve(host.replies)
+    await settle()
+  } finally {
+    env.unmount()
+  }
+})
+
+test('a new reply while parked invalidates the warm so the next entry validates again', async () => {
+  const host = createHost()
+  host.replies = replyPayload([`${ROOT}\\a.txt`])
+  const env = createEnvironment(host)
+  try {
+    await openPicker(env)
+    host.replies = replyPayload([`${ROOT}\\new.txt`, `${ROOT}\\a.txt`])
+    env.emitWindow({
+      kind: 'append',
+      entries: [{ type: 'event', event: { type: 'turn/end', data: { turn: 15, reason: { kind: 'completed' } } } }],
+    })
+    await settle()
+    const before = host.requests.filter(request => request.route === 'replies').length
+    await switchSpace(env)
+    assert.equal(host.requests.filter(request => request.route === 'replies').length, before + 1)
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['new.txt', 'a.txt'])
+  } finally {
+    env.unmount()
+  }
+})
+
+test('a workspace change clears the reply cache and aborts a pending validation', async () => {
+  const host = createHost()
+  host.replies = replyPayload([`${ROOT}\\a.txt`])
+  const env = createEnvironment(host)
+  try {
+    await openPicker(env)
+    await switchSpace(env)
+    windowEvents.dispatch('keydown', env.key({ key: 'M', ctrlKey: true, shiftKey: true }))
+    await settle()
+    const gate = deferredReply()
+    host.replyIntercept = () => gate.promise
+    windowEvents.dispatch('keydown', env.key({ key: 'M', ctrlKey: true, shiftKey: true }))
+    const pending = host.requests.filter(request => request.route === 'replies').at(-1)
+
+    host.root = 'D:\\next'
+    host.replies = replyPayload(['D:\\next\\fresh.txt'], 'D:\\next')
+    host.replyIntercept = null
+    env.setRoot('D:\\next')
+    await settle()
+    assert.equal(pending.signal.aborted, true)
+    assert.equal(env.controller.getSnapshot().open, false)
+    await reopenPicker(env)
+    await switchSpace(env)
+    assert.deepEqual(visible(env.controller).map(item => item.name), ['fresh.txt'])
   } finally {
     env.unmount()
   }
@@ -1725,7 +2021,8 @@ test('a missing remembered directory falls back to root, keeps retrying, and an 
     assert.deepEqual(raw.segments, ['A', 'B'])
     assert.deepEqual(visible(env.controller), [])
     assert.equal(raw.error, null)
-    assert.ok(host.requests.slice(beforeEmpty).some(request => request.segments.join('/') === 'A/B'))
+    assert.ok(host.requests.slice(beforeEmpty).some(request => request.route === 'list'
+      && request.segments.join('/') === 'A/B'))
 
     windowEvents.dispatch('keydown', env.key({ key: 'Escape' }))
     host.tree.set('A/B', saved)

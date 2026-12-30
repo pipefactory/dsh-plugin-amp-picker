@@ -4,7 +4,9 @@ import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  advanceReplyFold,
   collectFinalReplies,
+  createReplyFold,
   extractMentionCandidates,
   normalizeLocalCwd,
   normalizeLexicalPath,
@@ -305,4 +307,188 @@ test('ReplyFileStore rechecks existence every time and supports an injected stat
   exists = false
   assert.deepEqual((await store.list('s')).items.map(item => item.absolute), ['C:\\outside\\b.txt'])
   assert.equal(reads, 2)
+})
+
+test('the incremental reply fold matches the complete collector across batches', () => {
+  const events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    start(2, 1, 1),
+    step(3, 1, 1, [{ type: 'text', text: '[old](D:/repo/old.txt)' }, { type: 'tool-call', name: 'read' }]),
+    start(4, 1, 2),
+    step(5, 1, 2, [{ type: 'text', text: 'done [a](D:/repo/a.txt) [again](D:/repo/a.txt)' }]),
+    end(6, 1),
+    { seq: 7, type: 'workspace-root/change', data: { cwd: 'C:\\two' } },
+    { seq: 8, type: 'turn/start', data: { turn: 2 } },
+    start(9, 2, 1),
+    step(10, 2, 1, [{ type: 'text', text: '[rel](docs/b.md)' }]),
+    end(11, 2, 'max-tokens'),
+    { seq: 12, type: 'turn/start', data: { turn: 3 } },
+    start(13, 3, 1),
+    step(14, 3, 1, [{ type: 'text', text: '[failed](D:/repo/no.txt)' }]),
+    end(15, 3, 'aborted'),
+    { seq: 16, type: 'turn/start', data: { turn: 4 } },
+    start(17, 4, 1),
+    step(18, 4, 1, [{ type: 'text', text: 'D:/repo/last.txt' }]),
+    end(19, 4),
+  ]
+  const fold = createReplyFold({ cwd: ROOT })
+  const got = []
+  for (const [from, to] of [[0, 3], [3, 7], [7, 10], [10, 16], [16, 19]]) {
+    const result = advanceReplyFold(fold, events.slice(from, to))
+    assert.equal(result.invalid, false)
+    for (const update of result.updates) {
+      if (update.mentions !== null) got.push(update)
+    }
+  }
+  const expected = collectFinalReplies({ cwd: ROOT }, events).map(reply => ({
+    turn: reply.turn,
+    endSeq: reply.endSeq,
+    absolute: [...new Set(extractMentionCandidates(reply.text, reply.localCwd).map(item => item.absolute))],
+  }))
+  assert.deepEqual(got.map(item => ({
+    turn: item.turn,
+    endSeq: item.endSeq,
+    absolute: item.mentions.map(mention => mention.absolute),
+  })), expected)
+})
+
+test('touching a closed turn makes the incremental fold request a rebuild', () => {
+  const fold = createReplyFold({ cwd: ROOT })
+  const closed = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    step(2, 1, 1, [{ type: 'text', text: 'D:/repo/a.txt' }]),
+    end(3, 1),
+  ]
+  assert.equal(advanceReplyFold(fold, closed).invalid, false)
+  const changed = advanceReplyFold(fold, [{ seq: 4, type: 'turn/start', data: { turn: 1 } }])
+  assert.equal(changed.invalid, true)
+})
+
+function liveSession(events, header = { cwd: ROOT }) {
+  return {
+    header,
+    events,
+    get seq() { return this.events.length },
+    reads: [],
+    async readEvents(from, to) {
+      this.reads.push([from, to])
+      return this.events.slice(from, to)
+    },
+  }
+}
+
+test('ReplyFileStore indexes live history incrementally and still stats every candidate', async () => {
+  const events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    step(2, 1, 1, [{ type: 'text', text: '[a](D:/repo/a.txt) [b](D:/repo/b.txt)' }]),
+    end(3, 1),
+  ]
+  const session = liveSession(events)
+  const files = new Set(['D:\\repo\\a.txt', 'D:\\repo\\b.txt'])
+  let fullReads = 0
+  let stats = 0
+  const store = new ReplyFileStore({
+    getLiveSession: id => id === 's1' ? session : undefined,
+    readSession: async () => { fullReads += 1; return { session: session.header, events: session.events } },
+    stat: async (value) => {
+      stats += 1
+      if (!files.has(value)) throw new Error('missing')
+      return { isFile: () => true }
+    },
+  })
+  assert.deepEqual((await store.list('s1')).items.map(item => item.name), ['a.txt', 'b.txt'])
+  assert.equal(fullReads, 0)
+  assert.deepEqual(session.reads, [[0, 3]])
+  assert.equal(stats, 2)
+
+  assert.deepEqual((await store.list('s1')).items.map(item => item.name), ['a.txt', 'b.txt'])
+  assert.deepEqual(session.reads, [[0, 3]], 'an unchanged live Session is not read or parsed again')
+  assert.equal(stats, 4, 'existence is still checked on every request')
+
+  files.delete('D:\\repo\\a.txt')
+  session.events = session.events.concat([
+    { seq: 4, type: 'turn/start', data: { turn: 2 } },
+    step(5, 2, 1, [{ type: 'text', text: '[c](D:/repo/c.txt) [b](D:/repo/b.txt)' }]),
+    end(6, 2),
+  ])
+  files.add('D:\\repo\\c.txt')
+  assert.deepEqual((await store.list('s1')).items.map(item => item.name), ['c.txt', 'b.txt'])
+  assert.deepEqual(session.reads, [[0, 3], [3, 6]], 'only appended events are folded')
+  assert.equal(fullReads, 0)
+  assert.equal(stats, 7)
+
+  files.add('D:\\repo\\a.txt')
+  assert.deepEqual((await store.list('s1')).items.map(item => item.name), ['c.txt', 'b.txt', 'a.txt'])
+  assert.deepEqual(session.reads, [[0, 3], [3, 6]])
+})
+
+test('an aborted live request does not corrupt the shared index update', async () => {
+  const events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    step(2, 1, 1, [{ type: 'text', text: 'D:/repo/a.txt' }]),
+    end(3, 1),
+  ]
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let calls = 0
+  const session = liveSession(events)
+  session.readEvents = async function (from, to) {
+    this.reads.push([from, to])
+    calls += 1
+    await gate
+    return this.events.slice(from, to)
+  }
+  const store = new ReplyFileStore({
+    getLiveSession: () => session,
+    readSession: async () => { throw new Error('live path should not fall back') },
+    stat: async () => ({ isFile: () => true }),
+  })
+  const controller = new AbortController()
+  const aborted = store.list('s1', { signal: controller.signal })
+  const waiting = store.list('s1')
+  const alsoWaiting = store.list('s1')
+  controller.abort()
+  await assert.rejects(aborted, error => error.name === 'AbortError')
+  assert.equal(calls, 1)
+  release()
+  const [second, third] = await Promise.all([waiting, alsoWaiting])
+  assert.deepEqual(second.items.map(item => item.name), ['a.txt'])
+  assert.deepEqual(third.items.map(item => item.name), ['a.txt'])
+  assert.equal(calls, 1, 'all concurrent requests share one index advance')
+  assert.deepEqual(session.reads, [[0, 3]])
+})
+
+test('a replaced or rewound live Session rebuilds its candidate index', async () => {
+  const first = liveSession([
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    step(2, 1, 1, [{ type: 'text', text: 'D:/repo/a.txt' }]),
+    end(3, 1),
+  ])
+  let live = first
+  const store = new ReplyFileStore({
+    getLiveSession: () => live,
+    readSession: async () => { throw new Error('live path should not fall back') },
+    stat: async () => ({ isFile: () => true }),
+  })
+  await store.list('s1')
+  assert.deepEqual(first.reads, [[0, 3]])
+
+  const second = liveSession([
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    step(2, 1, 1, [{ type: 'text', text: 'D:/repo/b.txt' }]),
+    end(3, 1),
+  ])
+  live = second
+  assert.deepEqual((await store.list('s1')).items.map(item => item.name), ['b.txt'])
+  assert.deepEqual(second.reads, [[0, 3]], 'a new Session object starts from zero')
+
+  second.events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    step(2, 1, 1, [{ type: 'text', text: 'D:/repo/c.txt' }]),
+  ]
+  assert.deepEqual((await store.list('s1')).items, [], 'the unfinished rewound turn is not final yet')
+  assert.deepEqual(second.reads, [[0, 3], [0, 2]], 'a rewound sequence rebuilds the index')
+  second.events = second.events.concat([end(3, 1)])
+  assert.deepEqual((await store.list('s1')).items.map(item => item.name), ['c.txt'])
+  assert.deepEqual(second.reads, [[0, 3], [0, 2], [2, 3]])
 })

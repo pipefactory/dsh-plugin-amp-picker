@@ -132,6 +132,9 @@ export function apply(ctx) {
       }
       return sessionQuery.readSession(sessionId)
     },
+    getLiveSession(sessionId) {
+      return ctx.get('sessions')?.get?.(sessionId)
+    },
   })
   ctx.effect(() => ctx.connection.fetch.register({
     path: ROUTE,

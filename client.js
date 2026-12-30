@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const MAX_HEIGHT = 400
     const TOP_MARGIN = 84
     const MAX_LOCAL_CACHE = 64
+    const MAX_REPLY_CACHE = 8
     const NAME_PREVIEW_LIMIT = 48
     const MODES = Object.freeze(['all', 'directories', 'files'])
 
@@ -38,8 +39,9 @@ window.__ModuleLoader__.load({
       'announce.space': '空间：{space}',
       'crumb.workspace': '工作区',
       'drill.hint': '下钻',
-      'legend': 'Tab 下钻 · ← 返回 · Enter 选择 · Esc 关闭',
+      'legend': 'Tab / → 下钻 · ← 返回 · Enter 选择 · Esc 关闭',
       'legend.replyFiles': 'Enter 选择 · Esc 关闭',
+      'legend.replyRetry': 'Enter 重试 · Esc 关闭',
       'legend.waiting': '压缩结束后插入 · Esc 取消',
       'space.workspace': '工作区',
       'space.replyFiles': '回复文件',
@@ -71,6 +73,8 @@ window.__ModuleLoader__.load({
       'footer.reply.matchCapped': '命中 {match} 个 · 共 {total} 个 · 命中优先，仅显示前 {limit} 个 · 路径包含「{query}」',
       'footer.reply.noMatch': '命中 0 个 · 共 {total} 个 · 按最近回复排序 · 路径都不包含「{query}」',
       'footer.reply.noMatchCapped': '命中 0 个 · 共 {total} 个 · 按最近回复排序，仅显示最近 {limit} 个 · 路径都不包含「{query}」',
+      'footer.reply.checking': '正在后台校验…',
+      'action.retry': '重试',
       'notice.insertFailed': '未能插入引用，请重新选择',
       'error.NOT_FOUND': '此文件夹已不存在',
       'error.NOT_DIRECTORY': '此路径不是文件夹',
@@ -80,6 +84,7 @@ window.__ModuleLoader__.load({
       'error.SYMLINK_NOT_ALLOWED': '不进入符号链接或 junction',
       'error.READ_FAILED': '无法读取此文件夹',
       'error.replyReadFailed': '无法读取本会话的回复文件，请重试',
+      'error.replyStale': '校验失败，显示上次结果',
     }
 
     const en = {
@@ -101,8 +106,9 @@ window.__ModuleLoader__.load({
       'announce.space': 'Space: {space}',
       'crumb.workspace': 'Workspace',
       'drill.hint': 'open',
-      'legend': 'Tab open · ← back · Enter select · Esc close',
+      'legend': 'Tab / → open · ← back · Enter select · Esc close',
       'legend.replyFiles': 'Enter select · Esc close',
+      'legend.replyRetry': 'Enter retry · Esc close',
       'legend.waiting': 'Insert after compaction · Esc cancel',
       'space.workspace': 'Workspace',
       'space.replyFiles': 'Reply files',
@@ -134,6 +140,8 @@ window.__ModuleLoader__.load({
       'footer.reply.matchCapped': '{match} matches · {total} files · matches first, showing the first {limit} · path contains “{query}”',
       'footer.reply.noMatch': '0 matches · {total} files · ordered by recent replies · no path contains “{query}”',
       'footer.reply.noMatchCapped': '0 matches · {total} files · ordered by recent replies, showing the {limit} most recent · no path contains “{query}”',
+      'footer.reply.checking': 'Checking in the background…',
+      'action.retry': 'Retry',
       'notice.insertFailed': 'Could not insert the reference. Choose it again.',
       'error.NOT_FOUND': 'This folder no longer exists',
       'error.NOT_DIRECTORY': 'This path is not a folder',
@@ -143,6 +151,7 @@ window.__ModuleLoader__.load({
       'error.SYMLINK_NOT_ALLOWED': 'Symbolic links and junctions are not entered',
       'error.READ_FAILED': 'This folder could not be read',
       'error.replyReadFailed': 'Reply files for this session could not be read. Try again.',
+      'error.replyStale': 'Could not verify the files; showing the last result',
     }
 
     /* ------------------------------------------------------------------ */
@@ -686,8 +695,9 @@ window.__ModuleLoader__.load({
 
     /**
      * Plain navigation keys after the controller has excluded Ctrl/Alt/Meta.
-     * Plain Tab drills and is swallowed even when it cannot drill; Shift+Tab
-     * keeps the previous close behavior. ArrowRight is deliberately inert.
+     * Plain Tab and ArrowRight drill and are swallowed even when they cannot
+     * drill; Shift+Tab keeps the previous close behavior and Shift+ArrowRight
+     * synchronizes the selection.
      */
     function keyCommand(event) {
       if (event === null || typeof event !== 'object') return null
@@ -697,7 +707,7 @@ window.__ModuleLoader__.load({
         case 'ArrowDown':
           return event.shiftKey === true ? 'sync' : 'down'
         case 'ArrowRight':
-          return event.shiftKey === true ? 'sync' : 'swallow'
+          return event.shiftKey === true ? 'sync' : 'drill'
         case 'ArrowLeft':
           return event.shiftKey === true ? 'sync' : 'back'
         case 'Enter':
@@ -831,6 +841,74 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * Reply listings stay in this page's memory only. They survive closing the
+     * picker and parking the reply space, but never cross a workspace change.
+     */
+    const replyCache = new Map()
+    function replyCacheGet(sessionId, workspaceRoot) {
+      const entry = replyCache.get(sessionId)
+      if (entry === undefined) return undefined
+      if (entry.rootPath !== '' && typeof workspaceRoot === 'string' && workspaceRoot !== ''
+        && !samePath(entry.rootPath, workspaceRoot)) {
+        replyCache.delete(sessionId)
+        return undefined
+      }
+      replyCache.delete(sessionId)
+      replyCache.set(sessionId, entry)
+      return entry
+    }
+    function replyCacheSetSuccess(sessionId, listing) {
+      replyCache.delete(sessionId)
+      replyCache.set(sessionId, {
+        rootPath: listing.rootPath,
+        entries: listing.items.map(item => ({ name: item.name, absolute: item.absolute })),
+        total: listing.total,
+        validationFailed: false,
+        error: null,
+      })
+      while (replyCache.size > MAX_REPLY_CACHE) {
+        const oldest = replyCache.keys().next().value
+        if (oldest === undefined) break
+        replyCache.delete(oldest)
+      }
+    }
+    function replyCacheMarkFailed(sessionId, code) {
+      const entry = replyCache.get(sessionId)
+      if (entry === undefined) return
+      entry.validationFailed = true
+      entry.error = code
+      replyCache.delete(sessionId)
+      replyCache.set(sessionId, entry)
+    }
+    function clearReplyCache(sessionId) {
+      replyCache.delete(sessionId)
+    }
+    function replyItemsFor(entries, rootPath) {
+      return entries.map(entry => ({
+        name: entry.name,
+        kind: 'file',
+        absolute: entry.absolute,
+        displayPath: replyDisplayPath(entry.absolute, rootPath),
+        drillable: false,
+        symlink: false,
+      }))
+    }
+    function replyCacheState(entry, workspaceRoot) {
+      const rootPath = typeof workspaceRoot === 'string' && workspaceRoot !== ''
+        ? workspaceRoot
+        : entry.rootPath
+      return {
+        ...closedReplyState(),
+        status: 'ready',
+        items: replyItemsFor(entry.entries, rootPath),
+        rootPath,
+        total: entry.total,
+        selectable: entry.validationFailed !== true,
+        error: entry.validationFailed === true ? (entry.error ?? 'READ_FAILED') : null,
+      }
+    }
+
     /* ------------------------------------------------------------------ */
     /* Picker controller                                                   */
     /* ------------------------------------------------------------------ */
@@ -843,7 +921,9 @@ window.__ModuleLoader__.load({
         total: 0,
         error: null,
         showLoading: false,
+        showRefreshing: false,
         refreshing: false,
+        selectable: false,
         highlight: 0,
       }
     }
@@ -906,6 +986,8 @@ window.__ModuleLoader__.load({
         ranking: false,
         refreshing: reply.refreshing === true,
         showLoading: reply.showLoading === true,
+        showRefreshing: reply.showRefreshing === true,
+        selectable: reply.status === 'ready' && reply.selectable !== false,
         error: reply.error,
         highlight: reply.highlight,
         _activeReplyView: true,
@@ -922,6 +1004,11 @@ window.__ModuleLoader__.load({
       let seq = 0
       let abort = null
       let loadTimer = null
+      let replySeq = 0
+      let replyAbort = null
+      let replyTimer = null
+      let replyRefresh = null
+      let replyWarmPending = false
       let pendingAmp = false
       let pendingAmpTimer = null
       let internalEdit = false
@@ -1155,6 +1242,18 @@ window.__ModuleLoader__.load({
         }
       }
 
+      function cancelReplyNetwork() {
+        replySeq += 1
+        try { replyAbort?.abort() } catch {}
+        replyAbort = null
+        replyRefresh = null
+        replyWarmPending = false
+        if (replyTimer !== null) {
+          clearTimeout(replyTimer)
+          replyTimer = null
+        }
+      }
+
       function highlightedAbsolute(snapshot) {
         if (snapshot === null || snapshot === undefined || snapshot.status !== 'ready' || snapshot.ranking === true) return undefined
         return visibleFor(snapshot)[snapshot.highlight]?.absolute
@@ -1249,6 +1348,7 @@ window.__ModuleLoader__.load({
        * can be confirmed to match the stored record.
        */
       function beginWorkspaceOpen(query) {
+        beginReplyWarm()
         restoringOpen = false
         let record = readStoredDirectoryMemory()
         const root = currentWorkspaceRoot()
@@ -1326,6 +1426,7 @@ window.__ModuleLoader__.load({
           pendingAmpTimer = null
         }
         cancelNetwork()
+        cancelReplyNetwork()
         visitedDirs = []
         restoreFocus = null
         lastWorkspaceHighlight = undefined
@@ -1382,74 +1483,212 @@ window.__ModuleLoader__.load({
         return normalizeReplyListing(payload)
       }
 
-      /**
-       * Read every reply-file candidate from the Host. Initial entry clears
-       * the old list; a live refresh keeps the current rows until the fresh
-       * snapshot arrives and then follows the highlighted file by identity.
-       */
-      async function loadReplies(options = {}) {
-        if (!state.open || state.space !== 'reply-files') return
-        cancelNetwork()
-        const my = seq
-        const controller = new AbortController()
-        abort = controller
-        const keep = options.preserveHighlight === true && state.reply.status === 'ready'
-        const previous = keep
+      function replyVisible() {
+        return !disposed && state.open && state.space === 'reply-files'
+      }
+
+      function scheduleReplyNotice(my) {
+        if (replyTimer !== null) clearTimeout(replyTimer)
+        replyTimer = null
+        if (!replyVisible()) return
+        replyTimer = setTimeout(() => {
+          replyTimer = null
+          if (my !== replySeq || !replyVisible()) return
+          if (state.reply.status === 'loading' && state.reply.showLoading !== true) {
+            state = { ...state, reply: { ...state.reply, showLoading: true } }
+            emit()
+          } else if (state.reply.status === 'ready' && state.reply.refreshing === true
+            && state.reply.showRefreshing !== true) {
+            state = { ...state, reply: { ...state.reply, showRefreshing: true } }
+            emit()
+          }
+        }, LOAD_DELAY_MS)
+      }
+
+      function applyReplySuccess(listing, reason) {
+        const cwd = clientCwd()
+        if (typeof cwd === 'string' && cwd !== '' && listing.rootPath !== ''
+          && !samePath(listing.rootPath, cwd)) {
+          clearReplyCache(sessionId)
+          if (reason === 'warm') replyWarmPending = false
+          if (replyVisible() && state.reply.status === 'ready') {
+            state = {
+              ...state,
+              reply: {
+                ...state.reply,
+                refreshing: false,
+                showRefreshing: false,
+                selectable: false,
+                error: 'READ_FAILED',
+              },
+            }
+            emit()
+          }
+          return
+        }
+        replyCacheSetSuccess(sessionId, listing)
+        if (!replyVisible()) return
+        const previous = state.reply.status === 'ready'
           ? visibleFor(activeView(state))[state.reply.highlight]?.absolute
           : undefined
-        const queryAtStart = state.query
-        if (keep) {
-          state = { ...state, notice: null, reply: { ...state.reply, refreshing: true, error: null } }
-          emit()
-        } else {
-          state = { ...state, notice: null, reply: { ...closedReplyState(), status: 'loading' } }
-          emit()
-          loadTimer = setTimeout(() => {
-            if (my === seq && state.open && state.space === 'reply-files' && state.reply.status === 'loading') {
-              state = { ...state, reply: { ...state.reply, showLoading: true } }
-              emit()
-            }
-          }, LOAD_DELAY_MS)
+        const items = replyItemsFor(listing.items, listing.rootPath)
+        const visible = rankReplyEntries(items, state.query, DISPLAY_LIMIT).items
+        let highlight = 0
+        if (previous !== undefined) {
+          const index = indexOfPath(visible, previous)
+          if (index >= 0) highlight = index
         }
-        try {
-          const listing = await requestReplyListing(controller.signal)
-          if (my !== seq || !state.open || state.space !== 'reply-files' || disposed) return
-          let highlight = 0
-          if (keep && previous !== undefined && state.query === queryAtStart) {
-            const visible = rankReplyEntries(listing.items, state.query, DISPLAY_LIMIT).items
-            const index = indexOfPath(visible, previous)
-            if (index >= 0) highlight = index
-          }
+        state = {
+          ...state,
+          notice: null,
+          reply: {
+            ...closedReplyState(),
+            status: 'ready',
+            items,
+            rootPath: listing.rootPath,
+            total: listing.total,
+            highlight,
+            selectable: true,
+          },
+        }
+        emit()
+      }
+
+      function applyReplyFailure(code, reason) {
+        replyCacheMarkFailed(sessionId, code)
+        if (reason === 'warm') replyWarmPending = false
+        if (!replyVisible()) return
+        if (state.pendingPick !== null) return
+        if (state.reply.status === 'ready') {
           state = {
             ...state,
             reply: {
-              ...closedReplyState(),
-              status: 'ready',
-              items: listing.items,
-              rootPath: listing.rootPath,
-              total: listing.total,
-              highlight,
+              ...state.reply,
+              refreshing: false,
+              showRefreshing: false,
+              showLoading: false,
+              selectable: false,
+              error: code,
             },
           }
-          emit()
-        } catch (error) {
-          if (my !== seq || !state.open || state.space !== 'reply-files'
-            || disposed || error?.name === 'AbortError') return
+        } else {
           state = {
             ...state,
             reply: {
               ...closedReplyState(),
               status: 'error',
-              error: error?.code ?? 'READ_FAILED',
+              error: code,
             },
           }
-          emit()
-        } finally {
-          if (my === seq && loadTimer !== null) {
-            clearTimeout(loadTimer)
-            loadTimer = null
-          }
         }
+        emit()
+      }
+
+      function refreshReplies(reason) {
+        if (disposed || !state.open) return Promise.resolve()
+        if (replyRefresh !== null) {
+          if (replyVisible() && state.reply.status === 'ready' && state.reply.refreshing !== true) {
+            state = {
+              ...state,
+              reply: { ...state.reply, refreshing: true, showRefreshing: false },
+            }
+            emit()
+            scheduleReplyNotice(replySeq)
+          }
+          return replyRefresh
+        }
+        const my = ++replySeq
+        const controller = new AbortController()
+        replyAbort = controller
+        if (replyVisible()) {
+          if (state.reply.status === 'ready') {
+            state = {
+              ...state,
+              notice: null,
+              reply: {
+                ...state.reply,
+                refreshing: true,
+                showRefreshing: false,
+                error: state.reply.selectable === false ? state.reply.error : null,
+              },
+            }
+          } else {
+            state = {
+              ...state,
+              notice: null,
+              reply: { ...closedReplyState(), status: 'loading' },
+            }
+          }
+          emit()
+          scheduleReplyNotice(my)
+        }
+        let job
+        job = (async () => {
+          try {
+            const listing = await requestReplyListing(controller.signal)
+            if (my !== replySeq || disposed) return
+            applyReplySuccess(listing, reason)
+          } catch (error) {
+            if (my !== replySeq || disposed || error?.name === 'AbortError') return
+            applyReplyFailure(error?.code ?? 'READ_FAILED', reason)
+          } finally {
+            if (my === replySeq) {
+              if (replyTimer !== null) {
+                clearTimeout(replyTimer)
+                replyTimer = null
+              }
+              if (replyAbort === controller) replyAbort = null
+            }
+            if (replyRefresh === job) replyRefresh = null
+          }
+        })()
+        replyRefresh = job
+        return job
+      }
+
+      function beginReplyWarm() {
+        if (disposed) return
+        replyWarmPending = true
+        void refreshReplies('warm')
+      }
+
+      function restartReplyRefresh(reason) {
+        cancelReplyNetwork()
+        void refreshReplies(reason)
+      }
+
+      function retryReplies() {
+        if (!state.open || state.space !== 'reply-files' || state.pendingPick !== null) return
+        replyWarmPending = false
+        void refreshReplies('retry')
+      }
+
+      function enterReplySpace() {
+        const cached = replyCacheGet(sessionId, currentWorkspaceRoot())
+        const claimWarm = replyWarmPending
+        replyWarmPending = false
+        let reply
+        if (cached !== undefined) {
+          reply = replyCacheState(cached, currentWorkspaceRoot())
+          if (claimWarm && replyRefresh !== null) {
+            reply.refreshing = true
+            reply.showRefreshing = false
+          }
+        } else {
+          reply = { ...closedReplyState(), status: 'loading' }
+        }
+        state = {
+          ...state,
+          space: 'reply-files',
+          notice: null,
+          reply,
+        }
+        emit()
+        if (claimWarm) {
+          if (replyRefresh !== null) scheduleReplyNotice(replySeq)
+          return
+        }
+        void refreshReplies('enter')
       }
 
       function toggleSpace() {
@@ -1457,14 +1696,7 @@ window.__ModuleLoader__.load({
         if (state.space === 'workspace') {
           lastWorkspaceHighlight = state.status === 'ready' ? highlightedAbsolute(state) : undefined
           cancelNetwork()
-          state = {
-            ...state,
-            space: 'reply-files',
-            notice: null,
-            reply: { ...closedReplyState(), status: 'loading' },
-          }
-          emit()
-          void loadReplies({})
+          enterReplySpace()
           return
         }
         cancelNetwork()
@@ -2078,7 +2310,7 @@ window.__ModuleLoader__.load({
       function pickAt(index) {
         const activeState = viewState()
         if (!state.open || activeState.status !== 'ready' || activeState.ranking
-          || state.pendingPick !== null) return
+          || activeState.selectable === false || state.pendingPick !== null) return
         const item = currentVisible()[index]
         if (item === undefined) return
         const reference = referenceFor(item)
@@ -2137,7 +2369,8 @@ window.__ModuleLoader__.load({
       }
 
       function hoverAt(index) {
-        if (!state.open || viewState().status !== 'ready' || state.pendingPick !== null) return
+        if (!state.open || viewState().status !== 'ready' || viewState().selectable === false
+          || state.pendingPick !== null) return
         const items = currentVisible()
         const active = viewState()
         if (index < 0 || index >= items.length || index === active.highlight) return
@@ -2161,6 +2394,8 @@ window.__ModuleLoader__.load({
         const previous = lastCwd
         lastCwd = cwd
         clearSessionCache(sessionId)
+        clearReplyCache(sessionId)
+        cancelReplyNetwork()
         if (typeof previous === 'string' && previous !== '' && typeof cwd === 'string' && cwd !== ''
           && !samePath(previous, cwd)) {
           forgetStoredDirectoryMemory()
@@ -2173,14 +2408,19 @@ window.__ModuleLoader__.load({
       }
 
       function onSessionWindowChange() {
-        if (disposed || !state.open || state.space !== 'reply-files') return
+        if (disposed || !state.open) return
         try {
           const binding = service('sessions')?.binding?.(sessionId)
           if (!hasEligibleTurnEnd(binding?.eventSource?.getSnapshot?.())) return
         } catch {
           return
         }
-        void loadReplies({ preserveHighlight: state.reply.status === 'ready' })
+        if (state.space === 'reply-files') {
+          restartReplyRefresh('turn')
+          return
+        }
+        replyWarmPending = false
+        cancelReplyNetwork()
       }
 
       function onCompositionStart(event) {
@@ -2349,16 +2589,16 @@ window.__ModuleLoader__.load({
             stopConsume(event)
             moveHighlight(1)
             return
-          case 'swallow':
-            stopConsume(event)
-            return
           case 'back':
             stopConsume(event)
             back()
             return
           case 'pick':
             stopConsume(event)
-            pickHighlighted()
+            if (state.space === 'reply-files'
+              && (viewState().status === 'error'
+                || (viewState().status === 'ready' && viewState().selectable === false))) retryReplies()
+            else pickHighlighted()
             return
           case 'close':
             stopConsume(event)
@@ -2443,6 +2683,7 @@ window.__ModuleLoader__.load({
           pendingAmpTimer = null
           syncTimer = null
           cancelNetwork()
+          cancelReplyNetwork()
           resetComposition()
           window.removeEventListener('keydown', onKeydown, true)
           window.removeEventListener('compositionstart', onCompositionStart, true)
@@ -2472,6 +2713,7 @@ window.__ModuleLoader__.load({
         goToDepth,
         cycleMode,
         toggleSpace,
+        retryReplies,
       }
     }
 
@@ -2576,8 +2818,25 @@ window.__ModuleLoader__.load({
       const visible = stats.items
       const waiting = state.pendingPick !== null
       const replyFiles = state.space === 'reply-files'
+      const replyBlocked = replyFiles && state.status === 'ready' && state.selectable === false
+      const replyError = replyFiles && state.error !== null && state.error !== undefined
+      const replyNeedsRetry = replyFiles && (state.status === 'error' || replyBlocked)
+      const replyRetrying = replyFiles && state.refreshing === true && state.selectable === false
+      const showRetryButton = replyNeedsRetry && !replyRetrying
       const evidenceReady = state.status === 'ready' && !state.ranking
         && typeof state.query === 'string' && state.query !== ''
+      const retryButton = () => showRetryButton ? h('button', {
+        type: 'button',
+        tabIndex: -1,
+        className: 'amp-picker-retry',
+        title: t('action.retry'),
+        'aria-label': t('action.retry'),
+        onMouseDown: (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          controller.retryReplies()
+        },
+      }, t('action.retry')) : null
       let body = null
       if (state.status === 'loading' || (state.open && state.showLoading && state.status !== 'ready')) {
         if (state.showLoading || state.status === 'loading') {
@@ -2588,9 +2847,15 @@ window.__ModuleLoader__.load({
             : null
         }
       } else if (state.status === 'error') {
-        body = h('div', { role: 'status', className: 'amp-picker-status amp-picker-error' }, t(errorKey(state.error, replyFiles)))
+        body = h('div', { role: 'status', className: 'amp-picker-status amp-picker-error' },
+          h('span', null, t(errorKey(state.error, replyFiles))),
+          retryButton())
       } else if (state.status === 'ready' && visible.length === 0) {
-        body = h('div', { role: 'status', className: 'amp-picker-status' }, t(emptyKeyFor(state)))
+        body = replyError
+          ? h('div', { role: 'status', className: 'amp-picker-status amp-picker-error' },
+            h('span', null, t('error.replyStale')),
+            retryButton())
+          : h('div', { role: 'status', className: 'amp-picker-status' }, t(emptyKeyFor(state)))
       } else if (visible.length > 0) {
         body = visible.map((item, index) => {
           const active = index === state.highlight
@@ -2605,8 +2870,8 @@ window.__ModuleLoader__.load({
             role: 'option',
             tabIndex: -1,
             'aria-selected': active,
-            'aria-disabled': waiting || undefined,
-            className: view.className,
+            'aria-disabled': waiting || replyBlocked || undefined,
+            className: `${view.className}${replyBlocked ? ' amp-picker-item-blocked' : ''}`,
             onMouseDown: (event) => {
               event.preventDefault()
               controller.pickAt(index)
@@ -2629,7 +2894,7 @@ window.__ModuleLoader__.load({
           hint !== undefined ? h('span', { className: 'amp-picker-item-description' }, hint) : null,
           directory && item.drillable === true
             ? h('span', { className: 'amp-picker-trailing' },
-              h('kbd', { className: 'amp-picker-drill-hint', 'aria-hidden': true }, 'Tab'),
+              h('kbd', { className: 'amp-picker-drill-hint', 'aria-hidden': true }, 'Tab / →'),
               h('span', { className: 'amp-picker-drill-hint-text', 'aria-hidden': true }, t('drill.hint')),
               h('span', {
                 role: 'button',
@@ -2679,7 +2944,9 @@ window.__ModuleLoader__.load({
       const modeText = t('mode.display', { mode: modeName, key: modeKey })
       const modeLabel = t('mode.aria', { mode: modeName, key: modeKey })
       const modeCompact = t('mode.compact', { mode: modeName, key: modeKey })
-      const legendText = waiting ? t('legend.waiting') : t(replyFiles ? 'legend.replyFiles' : 'legend')
+      const legendText = waiting
+        ? t('legend.waiting')
+        : t(replyFiles ? (replyNeedsRetry ? 'legend.replyRetry' : 'legend.replyFiles') : 'legend')
       const listboxLabel = replyFiles
         ? t('aria.listbox.replyFiles')
         : (state.mode === 'directories'
@@ -2696,6 +2963,10 @@ window.__ModuleLoader__.load({
         else if (state.status === 'loading' || (state.showLoading && state.status !== 'ready')) {
           detail = t(replyFiles ? 'aria.loadingReplies' : 'aria.loading')
         } else if (state.status === 'error') detail = t(errorKey(state.error, replyFiles))
+        else if (replyRetrying) detail = t('footer.reply.checking')
+        else if (replyFiles && replyError) {
+          detail = t(state.status === 'ready' ? 'error.replyStale' : 'error.replyReadFailed')
+        } else if (replyFiles && state.showRefreshing) detail = t('footer.reply.checking')
         else if (state.status === 'ready') {
           if (visible.length === 0) detail = t(emptyKeyFor(state))
           else {
@@ -2713,7 +2984,12 @@ window.__ModuleLoader__.load({
         announcement = detail === '' ? prefixAnnouncement : `${prefixAnnouncement} ${detail}`
       }
       const notice = footerNotice(state)
-      const noticeText = notice === null ? null : t(notice.key, notice.params)
+      let noticeText = notice === null ? null : t(notice.key, notice.params)
+      if (replyFiles) {
+        if (replyRetrying) noticeText = t('footer.reply.checking')
+        else if (replyError) noticeText = t(state.status === 'ready' ? 'error.replyStale' : 'error.replyReadFailed')
+        else if (state.showRefreshing) noticeText = t('footer.reply.checking')
+      }
       const panel = state.open
         ? h('div', {
           ref: setMenuRef,
@@ -2723,6 +2999,7 @@ window.__ModuleLoader__.load({
           'data-amp-picker-menu': '',
           'data-space': state.space,
           'data-waiting': waiting || undefined,
+          'data-reply-blocked': replyBlocked || undefined,
           'data-overflow-below': overflowBelow || undefined,
           onMouseDown: (event) => {
             const target = event.target
@@ -2742,7 +3019,7 @@ window.__ModuleLoader__.load({
           'aria-label': listboxLabel,
           'aria-activedescendant': activeId,
           'aria-busy': state.status === 'loading' || state.pending || state.ranking || state.refreshing || undefined,
-          'aria-disabled': waiting || undefined,
+          'aria-disabled': waiting || replyNeedsRetry || undefined,
           onScroll: updateOverflow,
         }, body),
         h('div', {
@@ -2776,7 +3053,11 @@ window.__ModuleLoader__.load({
               controller.cycleMode()
             },
           }, modeCompact),
-          noticeText === null ? null : h('div', { className: 'amp-picker-footer', title: noticeText }, noticeText),
+          showRetryButton
+            ? h('div', { className: 'amp-picker-footer amp-picker-footer-error', title: noticeText ?? '' },
+              noticeText === null ? null : h('span', null, noticeText),
+              retryButton())
+            : noticeText === null ? null : h('div', { className: 'amp-picker-footer', title: noticeText }, noticeText),
           h('div', { className: 'amp-picker-legend', title: legendText }, legendText)))
         : null
 
@@ -2843,6 +3124,7 @@ window.__ModuleLoader__.load({
   overflow-y: auto;
 }
 .amp-picker-menu[data-waiting] .amp-picker-item { cursor: default; }
+.amp-picker-menu[data-reply-blocked] .amp-picker-item { cursor: default; }
 .amp-picker-item {
   position: relative;
   display: flex;
@@ -2993,6 +3275,10 @@ window.__ModuleLoader__.load({
 .amp-picker-crumb-current, .amp-picker-crumb-current:hover { background: transparent; color: var(--dsw-alias-label-primary); cursor: default; }
 .amp-picker-crumb-separator { flex: none; display: inline-flex; color: var(--dsw-alias-menu-icon); }
 .amp-picker-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   min-height: 34px;
   padding: 7px 8px;
   box-sizing: border-box;
@@ -3001,6 +3287,23 @@ window.__ModuleLoader__.load({
   line-height: 20px;
 }
 .amp-picker-error { color: var(--dsw-alias-label-tertiary); }
+.amp-picker-retry {
+  flex: none;
+  margin: 0;
+  padding: 1px 6px;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.1));
+  color: var(--dsw-alias-label-secondary, var(--dsw-alias-label-primary));
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .amp-picker-retry:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+}
 .amp-picker-sr {
   position: absolute;
   width: 1px;
@@ -3056,6 +3359,17 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary);
   font-size: 11px;
   line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.amp-picker-footer-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.amp-picker-footer-error > span {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

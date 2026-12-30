@@ -1,6 +1,6 @@
 {
   "name": "@pipefactory/dsh-plugin-amp-picker",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "在 DSH 输入框键入 &，用键盘逐层浏览并引用当前工作区的文件和文件夹。",
   "type": "module",
   "main": "./index.js",
